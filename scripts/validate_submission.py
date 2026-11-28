@@ -41,22 +41,23 @@ def main():
     report = (ROOT / "report" / "main.tex").read_text(encoding="utf-8")
     if r"\includegraphics" in report:
         problems.append("The report has external figure dependencies.")
-    if report.count(r"\begin{figure*}") != 14:
-        problems.append("The report must retain all 14 full-width vector figures.")
+    if report.count(r"\begin{figure*}") != 16:
+        problems.append("The report must retain all 16 full-width vector figures.")
     labels = re.findall(r"\\label\{([^}]+)\}", report)
     references = re.findall(r"\\ref\{([^}]+)\}", report)
     if len(labels) != len(set(labels)) or not set(references) <= set(labels):
         problems.append("The report has duplicate labels or unresolved source references.")
 
+    # The feature specification must match the final context the network is built with.
     selected = json.loads((ROOT / "configs" / "selected_features.json").read_text())
-    if len(selected["engineered"]) != 8 or selected["planned_context_values"] != 21:
+    if selected.get("version") != 2 or len(selected["context_values"]) != 13 or selected["n_context"] != 15 or len(selected["context_names"]) != 15:
         problems.append("Selected context dimensions do not match the report.")
-    if "not yet" not in selected["integration_status"]:
-        problems.append("The selected-context integration status must remain explicit.")
+    if not selected["integration_status"].startswith("Integrated"):
+        problems.append("The selected-context integration status must state the integration.")
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
-    print(f"Submission checks passed: {len(modules)} Python modules/tests, {len(notebooks)} clean notebooks, {len(tables)} aggregate CSVs, and 14 embedded figures.")
+    print(f"Submission checks passed: {len(modules)} Python modules/tests, {len(notebooks)} clean notebooks, {len(tables)} aggregate CSVs, and 16 embedded figures.")
     return 0
 
 

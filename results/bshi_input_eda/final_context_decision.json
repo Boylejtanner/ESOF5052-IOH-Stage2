@@ -1,0 +1,102 @@
+{
+  "rules": {
+    "redundant_abs_rho": 0.9,
+    "flag_agreement": 0.99,
+    "flag_always_available": 0.999,
+    "pooled_margin": -0.002,
+    "transfer_margin": -0.003,
+    "domain_tolerance": 0.001,
+    "bootstrap": 200,
+    "seed": 5052
+  },
+  "windows_used": {
+    "vitaldb": 202845,
+    "mover": 10909,
+    "pooled": 213754
+  },
+  "kept_values": [
+    "map_current",
+    "map_mean_60",
+    "map_min_60",
+    "map_std_60",
+    "map_slope_60",
+    "e_sdnn_l300",
+    "a_map_slope_l60",
+    "a_dpdt_min_l60",
+    "a_map_sd_l300",
+    "a_map_sd_l60",
+    "a_pp_cv_l300",
+    "a_map_d60_300",
+    "a_map_slope_l300"
+  ],
+  "dropped": [],
+  "pruning_accepted": false,
+  "pruning_proposed": [
+    {
+      "value": "map_mean_60",
+      "redundant_with": "map_current",
+      "abs_rho_vitaldb": 0.98,
+      "abs_rho_mover": 0.977,
+      "coverage_dropped": 1.0,
+      "coverage_kept": 1.0,
+      "hospital_auroc_dropped": 0.54,
+      "hospital_auroc_kept": 0.54
+    },
+    {
+      "value": "map_min_60",
+      "redundant_with": "map_current",
+      "abs_rho_vitaldb": 0.955,
+      "abs_rho_mover": 0.947,
+      "coverage_dropped": 1.0,
+      "coverage_kept": 1.0,
+      "hospital_auroc_dropped": 0.545,
+      "hospital_auroc_kept": 0.54
+    },
+    {
+      "value": "map_slope_60",
+      "redundant_with": "a_map_slope_l60",
+      "abs_rho_vitaldb": 0.941,
+      "abs_rho_mover": 0.974,
+      "coverage_dropped": 1.0,
+      "coverage_kept": 1.0,
+      "hospital_auroc_dropped": 0.508,
+      "hospital_auroc_kept": 0.507
+    }
+  ],
+  "flags": {
+    "avail_ecg300": [
+      "e_sdnn_l300"
+    ],
+    "avail_art300": [
+      "a_map_sd_l300",
+      "a_pp_cv_l300",
+      "a_map_d60_300",
+      "a_map_slope_l300"
+    ]
+  },
+  "context_names": [
+    "map_current",
+    "map_mean_60",
+    "map_min_60",
+    "map_std_60",
+    "map_slope_60",
+    "e_sdnn_l300",
+    "a_map_slope_l60",
+    "a_dpdt_min_l60",
+    "a_map_sd_l300",
+    "a_map_sd_l60",
+    "a_pp_cv_l300",
+    "a_map_d60_300",
+    "a_map_slope_l300",
+    "avail_ecg300",
+    "avail_art300"
+  ],
+  "n_context": 15,
+  "long_history_values": [
+    "e_sdnn_l300",
+    "a_map_sd_l300",
+    "a_pp_cv_l300",
+    "a_map_d60_300",
+    "a_map_slope_l300"
+  ]
+}

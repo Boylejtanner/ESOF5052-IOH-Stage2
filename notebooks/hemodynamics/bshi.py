@@ -54,8 +54,11 @@ SQI_BANDS = ["sqi_ecg", "sqi_art", "sqi_ppg", "sqi_cross"]
 GROUPS = ["ecg", "art", "ppg", "map"] + TIMING_BANDS + MORPH_BANDS + SQI_BANDS
 PPG_GROUPS = {"ppg", "ptt_ecg_ppg", "ptt_art_ppg", "ppg_amp", "ppg_ac_dc", "ppg_upstroke", "art_ppg_corr", "sqi_ppg", "sqi_cross"}
 ART_ONLY_ON = {"art", "map", "pp", "dpdt_max", "sys_time", "art_area"}
-# Input recipes: the set of groups that are OFF. eap/ea are the the analysis workflow variants; the others map the proposal's matched models (A = map_only ... G = eap) onto the same layout.
+CROSS_SIGNAL = {"ptt_ecg_art", "ptt_ecg_ppg", "ptt_art_ppg", "art_ppg_corr", "sqi_cross"}
+# Input recipes: the set of groups that are OFF. eap/ea are the recorded trial recipes, ea_ind is the final recipe (ECG + ART, no cross-signal bands) and eap_ind its
+# matched PPG ablation (relative PPG morphology only); the others map the proposal's matched models (A = map_only ... G = eap) onto the same layout.
 VARIANTS = {"eap": frozenset(), "ea": frozenset(PPG_GROUPS),
+            "ea_ind": frozenset(PPG_GROUPS | CROSS_SIGNAL), "eap_ind": frozenset(CROSS_SIGNAL | {"ppg_amp"}),
             "wave": frozenset({"map"} | set(TIMING_BANDS) | set(MORPH_BANDS) | set(SQI_BANDS)),         # ECG + ART + PPG planes only ("BSHI waveform only")
             "wave_map": frozenset(set(TIMING_BANDS) | set(MORPH_BANDS) | set(SQI_BANDS)),               # + MAP plane
             "wave_couple": frozenset(SQI_BANDS),                                                          # + timing and morphology coupling bands, no quality plane

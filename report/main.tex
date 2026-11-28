@@ -11,7 +11,7 @@
 \usepackage{placeins}
 \usepackage{balance}
 \usepackage[hidelinks]{hyperref}
-\usetikzlibrary{arrows.meta,positioning,calc}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
 \usepgfplotslibrary{groupplots}
 \pgfplotsset{compat=1.18,plot coordinates/math parser=false,
  reportaxis/.style={font=\small,ticklabel style={font=\small},label style={font=\small},
@@ -21,6 +21,11 @@
 \definecolor{compactgreen}{RGB}{20,110,85}
 \definecolor{moverorange}{RGB}{190,100,35}
 \definecolor{baselinegray}{RGB}{100,100,100}
+\definecolor{corrpos}{RGB}{178,34,52}
+\definecolor{corrneg}{RGB}{33,102,172}
+\tikzset{netbox/.style={draw=gray!60,rounded corners=2pt,align=center,inner sep=2.5pt,font=\footnotesize},
+ badge/.style={circle,fill=vitalblue,text=white,font=\scriptsize\bfseries,inner sep=0pt,minimum size=3.8mm},
+ netarrow/.style={-{Stealth[length=1.7mm]},line width=0.6pt,draw=gray!45!black}}
 \tikzset{reportbox/.style={draw=gray!65,rounded corners=1pt,align=center,
  text width=3.25cm,minimum height=1.65cm,font=\small,inner sep=5pt},
  flow/.style={-{Stealth[length=2mm]},line width=0.7pt}}
@@ -31,6 +36,7 @@
 \makeatother
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
 \setlength{\emergencystretch}{1em}
 
 \title{Big-Data, Quality-Aware Forecasting of Intraoperative Hypotension Burden\\
@@ -43,7 +49,7 @@ Instructor: Dr. T. Akilan \quad Teaching Assistant: Russell Frost}}
 \maketitle
 
 \begin{abstract}
-This report presents a quality-aware Beat-Synchronous Hemodynamic Image (BSHI) for forecasting intraoperative hypotension and its severity from arterial pressure (ART), electrocardiography (ECG), and optional photoplethysmography (PPG). Harmonized VitalDB and MOVER cohorts contain 52.7 million detected beats and 1.16 million eligible prediction windows. Analysis of waveform capture, signal quality, and hospital identifiability establishes the input selection and training protocol. The selected physiological context consists of five MAP-baseline variables and eight independently extracted ECG or ART parameters describing heart-rate variability, pulse morphology, pressure variability, and pressure drift. In the gradient-boosting feature comparison, the selected set achieved validation AUROC 0.8817 on pooled patients and 0.8058 for VitalDB-to-MOVER transfer, compared with 0.8684 and 0.7857 for the three-feature addition. A larger feature pool reached pooled AUROC 0.8864 but identified the hospital with AUROC 0.991. The optimizer comparison selected AdamW with second-moment decay 0.95, peak learning rate 0.0011, batch size 128, and cosine decay. The resulting BSHI specification combines a residual image encoder, a physiological context encoder, and per-signal quality weighting to forecast event risk, pressure drop, and hypotension burden. Source-only transfer and pooled patient-independent learning provide complementary evaluations of generalization, supported by a Parquet and Spark replay pipeline.
+This report presents a quality-aware Beat-Synchronous Hemodynamic Image (BSHI) for forecasting intraoperative hypotension and its severity from arterial pressure (ART), electrocardiography (ECG), and optional photoplethysmography (PPG). Harmonized VitalDB and MOVER cohorts contain 52.7 million detected beats and 1.16 million eligible prediction windows. Analysis of waveform capture, signal quality, bias between the hospitals, and patient-level partitioning establishes the curated data, the input selection, and the training protocol. The selected physiological context consists of five MAP-baseline variables and eight independently extracted ECG or ART parameters describing heart-rate variability, pulse morphology, pressure variability, and pressure drift. A Spearman correlation analysis retains all 13 values, because removing the most correlated MAP summaries reduced validation discrimination, and reduces the eight availability indicators to two, giving a 15-input context. In the gradient-boosting feature comparison, the selected set achieved validation AUROC 0.8817 on pooled patients and 0.8058 for VitalDB-to-MOVER transfer, compared with 0.8684 and 0.7857 for the three-feature addition. A larger feature pool reached pooled AUROC 0.8864 but identified the hospital with AUROC 0.991. The optimizer comparison selected AdamW with second-moment decay 0.95, peak learning rate 0.0011, batch size 128, and cosine decay. The implemented network (2.96 million parameters) combines a residual image encoder, a context encoder, per-signal quality weighting, shared fusion layers, and three task heads trained with binary cross-entropy and Huber losses to forecast event risk, pressure drop, and hypotension burden. Pooled patient-independent learning and source-only transfer in both directions between the hospitals provide complementary evaluations of generalization, supported by a Parquet and Spark replay pipeline.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -65,7 +71,7 @@ The analysis favors within-signal physiological context over cross-signal timing
 All surgeries from one patient remain in the same partition. The harmonized cohort contains 3,490 patients before beat-level restrictions. The primary ECG+ART cohort contains 904,741 windows; the complete three-waveform subset contains 795,759. These denominators are different from the broader label-eligible cohort and are kept separate throughout the report. EEG/BIS, ETCO$_2$, and ten-minute forecasting remain optional extensions rather than requirements for the primary analysis.
 
 \section{Literature Review and Research Gap}
-ART-based IOH prediction is well established \cite{ref3,ref6}. Multimodal work combines ECG, PPG, EEG/BIS, and other measurements \cite{ref9,ref12,ref28,ref29}; frequency-domain models and continuous pressure forecasting provide further strong comparators \cite{ref25,ref26,ref35}. Signal-quality estimation and cross-channel artifact assessment are also established \cite{ref17,ref19}. ECG and PPG fusion maps, physiological signal images, and pulse-arrival methods motivate technically feasible representations but do not by themselves demonstrate transferable IOH information \cite{ref31,ref38,ref40,ref41}. Evaluation design, selection bias, and the MAP gray zone are central concerns \cite{ref13,ref14,ref24}.
+ART-based IOH prediction is well established \cite{ref3,ref6}. Multimodal work combines ECG, PPG, EEG/BIS, and other measurements \cite{ref9,ref12,ref28,ref29}; frequency-domain models and continuous pressure forecasting provide further strong comparators \cite{ref25,ref26,ref35}. Signal-quality estimation and cross-channel artifact assessment are also established \cite{ref17,ref19}. ECG and PPG fusion maps, physiological signal images, and pulse-arrival methods motivate technically feasible representations but do not by themselves demonstrate transferable IOH information \cite{ref31,ref38,ref40,ref41}. Evaluation design, selection bias, and the MAP gray zone are central concerns \cite{ref13,ref14,ref24}. Table~\ref{tab:literature} relates each line of prior work to the question it leaves open for this project.
 
 The contribution being tested is therefore a measured integration: beat-synchronous waveforms, explicitly selected single-signal context, reliability-aware fusion, and direct burden forecasting, evaluated against a strong MAP baseline at two hospitals. Neither ART variability nor external validation is claimed as a new concept. The EDA supplies the evidence for choosing the inputs and the experiments needed to test their value.
 
@@ -88,6 +94,52 @@ Yang et al.; Chaari et al. \cite{ref13,ref14} & Selection bias, gray-zone physio
 \end{tabularx}
 \end{table*}
 
+\subsection{Reported Performance and Comparability}
+\label{sec:litperf}
+Table~\ref{tab:litperf} lists the dataset, inputs, model, horizon, and reported results of the cited prediction studies, together with two recent preprints that use MOVER \cite{refalrantisi,refoyarzun} and the EDA reference model of this project. VitalDB is the most common development source, and the VitalDB-developed models with a fixed five-minute lead reach AUROC 0.91 to 0.96 \cite{ref9,ref12,ref25,ref28,ref35}. These values are not directly comparable with one another or with this project, for three reasons.
+
+First, the prediction task differs. Most studies label an event at a fixed lead time before onset, whereas Kapral et al., Chaari et al., and this project count any onset within the horizon \cite{ref26,ref14}; Shi et al. threshold a predicted MAP \cite{ref10}, and Jeong et al. define the event by systolic pressure \cite{ref12}. Second, sampling controls difficulty. When control samples are drawn far from any event, the classes differ strongly in current MAP, and a MAP threshold performs almost as well as a deep model \cite{ref13,ref14}. On all eligible samples, the positive predictive value of the same deep model fell from 0.937 to 0.068 \cite{ref13}. After the MAP difference between classes was standardized, a CNN reached AUROC 0.72 to 0.73 on all three cohorts, compared with 0.81 on unadjusted VitalDB data \cite{ref14}. The reported accuracy, precision, and recall of the MOVER model \cite{refalrantisi} and of SAFDNet \cite{ref35} imply that about 49\% and 40\% of their evaluation samples are positive, whereas 3.08\% of VitalDB and 5.74\% of MOVER windows are positive in this project. Third, AUPRC depends on the positive fraction, because a random classifier scores the prevalence. AUPRC is therefore comparable only between evaluation sets with similar prevalence, and the values near 0.9 in \cite{ref9,ref28} cannot be compared with AUPRC at a prevalence of 3\% to 6\%.
+
+Generalization across hospitals is the least settled result. External AUROC was 0.007 to 0.084 lower than internal AUROC for the models of Jeong et al., Kapral et al., Zhu et al., and Zeng et al. \cite{ref12,ref26,ref29,ref35}, whereas cross-hospital evaluations involving MOVER or a Swedish cohort fell to 0.63 to 0.71 \cite{ref14,refoyarzun}. The closest comparator is the additive gradient-boosting model of Oyarzun and Hern\'andez \cite{refoyarzun}. It uses the same event definition and learner family, and its frozen VitalDB model reached AUROC 0.696 on 3,069 MOVER patients, compared with 0.638 for MAP alone. That evaluation excluded the gray zone and used one-minute charted MOVER pressures. This project keeps the gray zone, scores every eligible window at natural prevalence, and uses MOVER waveforms. Under these conditions, the selected 13-value context reached validation AUROC 0.882 pooled and 0.806 for VitalDB-to-MOVER transfer, compared with 0.859 and 0.797 for the MAP baseline (Table~\ref{tab:selection}). These EDA values are the reference that the BSHI network must exceed; its test results will be added to Table~\ref{tab:litperf} after training.
+
+\begin{table*}[!t]
+\caption{Reported performance of IOH prediction studies and the EDA reference model of this project. Most studies define the event as MAP below 65~mmHg. The horizon is the lead time before onset, or the interval within which onset must occur. External results are marked ext. NR: not among the headline results of the source. ECE: expected calibration error; MAE: mean absolute error of predicted MAP; PPV: positive predictive value. Event definitions, sampling, and prevalence differ between studies, so the values are not directly comparable (Section~\ref{sec:litperf}).}
+\label{tab:litperf}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}P{2.0cm}YYYP{1.2cm}P{2.3cm}P{1.3cm}Y@{}}
+\toprule
+\textbf{Study} & \textbf{Dataset} & \textbf{Inputs} & \textbf{Model} & \textbf{Horizon} & \textbf{AUROC} & \textbf{AUPRC} & \textbf{Other results}\\
+\midrule
+\multicolumn{8}{@{}l}{\textit{Development on VitalDB}}\\
+Lee et al. 2021 \cite{ref6} & VitalDB, 3,301 patients & ART, ECG, PPG, and CO$_2$ waveforms & 1D CNN & 15 min & 0.897 (ART only 0.891) & NR & MAE 7.76 mmHg\\
+Jo et al. 2022 \cite{ref9} & VitalDB, 14,140 patients & ART and EEG waveforms; ECG tested & One ResNet per waveform, fully connected classifier & 5 min & 0.935 & 0.882 & NR\\
+Shi et al. 2023 \cite{ref10} & VitalDB, 1,378 patients & ART, ECG, PPG, and CO$_2$, 30~s & Multitask ResNet-BiLSTM with attention & 2 min, predicted MAP & NR & NR & Accuracy 0.922; MAE 4.46 mmHg\\
+Jeong et al. 2024 \cite{ref12} & VitalDB, 4,754 patients; Korean hospital, 421 (ext.) & Cuff pressure, ECG, PPG, CO$_2$, BIS & Attention networks with focal loss & 5 min, systolic below 90 & 0.917; ext. 0.833 & NR & NR\\
+Moon et al. 2024 \cite{ref25} & VitalDB, 3,226 patients & ART, PPG, ECG, CO$_2$; time and Fourier inputs & Multi-domain deep network & 5 min & 0.953; noninvasive only 0.898 & NR & Specificity 0.862 at sensitivity 0.90\\
+Zeng et al. 2025 \cite{ref35} & VitalDB, 3,369 patients; Zhongda, 465 (ext.) & ART, ECG, PPG, and CO$_2$ waveforms & SAFDNet: adaptive Fourier filter, CNN and LSTM attention & 5 min & 0.952; ext. 0.904 & NR & Accuracy 0.893; ext. 0.885\\
+Yang et al. 2025 \cite{ref13} & VitalDB, biased and all-sample test sets & ART waveform; MAP only & Deep model and MAP-only model & 5 min & NR & NR & PPV 0.937 biased, 0.068 all samples; 10.8 and 18.1 alarms/h\\
+Chaari et al. 2026 \cite{ref14} & VitalDB, 1,964 patients; Karolinska, 419 & 20~s ART waveform & CNN and MAP threshold, cross-center & Within 5 min & 0.806 VitalDB; 0.644 Karolinska; cross-center 0.633 to 0.706 & NR & Accuracy 0.792 at specificity 0.80; CNN close to MAP threshold\\
+Wang et al. 2026 \cite{ref28} & VitalDB, 3,369 patients; Zhongda, 437 (ext.) & ART, ECG, PPG, CO$_2$, and preoperative variables & HypoBridCast: Conv1D and Transformer hybrid & 5 min & 0.944 & 0.94 & ECE 0.077\\
+\addlinespace
+\multicolumn{8}{@{}l}{\textit{VitalDB as an external test}}\\
+Kapral et al. 2024 \cite{ref26} & Vienna, 73,009 patients; VitalDB, 5,065 (ext.) & 15~s vital signs, demographics, drugs, ventilation & Temporal fusion transformer & 1 to 7 min & 0.933; ext. 0.919 & NR & MAE 4 mmHg; ext. 7 mmHg\\
+Zhu et al. 2026 \cite{ref29} & Nanjing, 319,699 cases; VitalDB (ext.) & Low-resolution vital-sign series & Transformer; XGBoost comparator & 5 min & 0.904; ext. 0.897 & NR & Accuracy 0.759 (XGBoost 0.875); ECE 0.008\\
+\addlinespace
+\multicolumn{8}{@{}l}{\textit{Other hospital data}}\\
+Hatib et al. 2018 \cite{ref3} & Retrospective, 1,334 patients; prospective, 204 (ext.) & ART waveform, 3,022 features per beat & Logistic regression, Hypotension Prediction Index & 5 min & 0.97 & NR & Sensitivity and specificity 0.92\\
+\addlinespace
+\multicolumn{8}{@{}l}{\textit{MOVER}}\\
+Alrantisi 2026 \cite{refalrantisi} & MOVER, over 5,000 procedures & Vital-sign numerics; statistical and temporal features & XGBoost, best of seven learners & 5 min & 0.973 & NR & Accuracy 0.942; precision 0.938; recall 0.945\\
+\addlinespace
+\multicolumn{8}{@{}l}{\textit{VitalDB and MOVER}}\\
+Oyarzun and Hern\'andez 2026 \cite{refoyarzun} & VitalDB, 807 patients; MOVER, 3,069 (ext.) & MAP, drift from baseline, variance growth & Additive gradient boosting & 5 min & 0.907 (MAP 0.884); ext. 0.696 (MAP 0.638) & NR & Brier skill 0.418; ext. $-0.014$\\
+\midrule
+\textbf{This work, EDA reference} & VitalDB, 3,085, and MOVER, 405 patients; validation patients & 5 MAP values and 8 ECG and ART parameters & Histogram gradient boosting & Within 5 min & 0.882 pooled; 0.806 VitalDB to MOVER (MAP 0.859; 0.797) & 0.271; 0.218 (MAP 0.228; 0.224) & Positive windows 3.08\% VitalDB, 5.74\% MOVER; gray zone retained\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
 \section{Research Questions}
 \textbf{RQ1: Representation.} Does BSHI with the selected context improve IOH forecasting over MAP, ART-only, raw multimodal, and time-frequency baselines on identical windows?
 
@@ -100,20 +152,32 @@ Yang et al.; Chaari et al. \cite{ref13,ref14} & Selection bias, gray-zone physio
 \textbf{RQ5: Generalization.} Do the selected parameters support VitalDB-to-MOVER transfer as well as patient-independent pooled learning, and which gains survive the removal of hospital-specific features?
 
 \section{Methodology}
-Figure~\ref{fig:methodology} summarizes the selected design. The waveform representation, outcome definition, physiological context, and evaluation partitions form one reproducible pipeline. The methodology combines the evidence from cohort characterization, parameter selection, and neural optimization into a fixed model specification.
+Figure~\ref{fig:methodology} shows the complete data and operation flow. Steps 1 to 6 curate the data, from the two repositories to mutually exclusive patient partitions; steps 7 to 12 build the representation, the network of Fig.~\ref{fig:network}, and the evaluation. The methodology combines the evidence from cohort characterization, parameter selection, and neural optimization into a fixed model specification.
 
 \begin{figure*}[!t]
 \centering
-\begin{tikzpicture}
-\node[reportbox] (data) {\textbf{Two surgical cohorts}\\VitalDB and MOVER\\100 Hz harmonization\\Patient-level partitions};
-\node[reportbox,right=4mm of data] (inputs) {\textbf{Causal inputs}\\60 completed beats\\Own-signal morphology/SQI\\Five MAP + eight scalars};
-\node[reportbox,right=4mm of inputs] (fusion) {\textbf{BSHI fusion}\\Residual CNN for images\\MLP for context and flags\\Per-signal quality gate};
-\node[reportbox,right=4mm of fusion] (outputs) {\textbf{Forecasts at 5 min}\\IOH event probability\\MAP-drop magnitude\\AUT65 burden};
-\path (data) edge[flow] (inputs) (inputs) edge[flow] (fusion) (fusion) edge[flow] (outputs);
-\node[draw=gray!65,align=center,text width=7.15cm,font=\small,inner sep=6pt,below=9mm of $(data.south)!0.5!(inputs.south)$] (external) {\textbf{Source-only transfer}\\Fit statistics and weights on VitalDB; assess MOVER separately.\\No target-site calibration in the unadapted result.};
-\node[draw=gray!65,align=center,text width=7.15cm,font=\small,inner sep=6pt,below=9mm of $(fusion.south)!0.5!(outputs.south)$] (pooled) {\textbf{Pooled patient-independent learning}\\Train on both hospitals; separate all patients across folds.\\Report pooled and hospital-specific performance.};
+\begin{tikzpicture}[font=\scriptsize]
+\tikzset{flowbox/.style={netbox,font=\scriptsize,text width=2.35cm,minimum height=2.05cm}}
+\node[anchor=east,font=\footnotesize\bfseries] at (17.25,1.4) {Data curation};
+\node[flowbox,fill=vitalblue!8] (s1) at (1.3,0) {{\footnotesize\textbf{1. Sources}}\\ VitalDB: 6,388 cases\\ MOVER: 64,354 cases\\ ECG, ART, PPG, MAP};
+\node[flowbox,fill=vitalblue!8] (s2) at (4.2,0) {{\footnotesize\textbf{2. Cohort rules}}\\ required waveforms\\ length, MAP density\\ 3,185 + 420 surgeries};
+\node[flowbox,fill=vitalblue!8] (s3) at (7.1,0) {{\footnotesize\textbf{3. Harmonization}}\\ anti-aliased 100~Hz\\ gaps stay missing\\ checksums verified};
+\node[flowbox,fill=vitalblue!8] (s4) at (10.0,0) {{\footnotesize\textbf{4. Beats, quality}}\\ 52.7 M beats\\ per-signal SQI\\ beat validity masks};
+\node[flowbox,fill=vitalblue!8] (s5) at (12.9,0) {{\footnotesize\textbf{5. Windows, labels}}\\ 90~s window, 30~s step\\ 300~s horizon\\ 1.16 M windows};
+\node[flowbox,fill=vitalblue!8] (s6) at (15.8,0) {{\footnotesize\textbf{6. Patient split}}\\ 70 / 15 / 15\\ mutually exclusive\\ train, validation, test};
+\foreach \a/\b in {s1/s2,s2/s3,s3/s4,s4/s5,s5/s6}{\draw[netarrow] (\a.east) to (\b.west);}
+\node[anchor=east,font=\footnotesize\bfseries] at (17.25,-1.75) {Representation, model, and evaluation};
+\node[flowbox,fill=compactgreen!10] (m1) at (1.3,-3.15) {{\footnotesize\textbf{7. Feature selection}}\\ 147 candidates\\ training patients only\\ 15 context inputs};
+\node[flowbox,fill=compactgreen!10] (m2) at (4.2,-3.15) {{\footnotesize\textbf{8. Model inputs}}\\ BSHI $7\times60\times200$\\ ECG + ART recipe\\ context sidecar};
+\node[flowbox,fill=compactgreen!10] (m3) at (7.1,-3.15) {{\footnotesize\textbf{9. Compact store}}\\ whole-patient shards\\ fast shuffled reads\\ 2,200 windows/s};
+\node[flowbox,fill=compactgreen!10] (m4) at (10.0,-3.15) {{\footnotesize\textbf{10. Augmentation}}\\ history dropout\\ corruption suite\\ for robustness tests};
+\node[flowbox,fill=moverorange!12] (m5) at (12.9,-3.15) {{\footnotesize\textbf{11. Network}}\\ residual CNN, MLP\\ quality gate\\ three task heads};
+\node[flowbox,fill=moverorange!12] (m6) at (15.8,-3.15) {{\footnotesize\textbf{12. Evaluation}}\\ pooled and transfer\\ calibration, lead time\\ one test pass};
+\foreach \a/\b in {m1/m2,m2/m3,m3/m4,m4/m5,m5/m6}{\draw[netarrow] (\a.east) to (\b.west);}
+\draw[netarrow] (s6.south) |- (1.3,-1.4) to (m1.north);
+\node[netbox,fill=gray!6,text width=16.75cm,anchor=north,font=\scriptsize] at (8.55,-4.45) {\hyphenpenalty=10000 \exhyphenpenalty=10000 \textbf{Leakage controls:} patients belong to exactly one partition $\cdot$ statistics, imputation, and thresholds come from training or validation patients only $\cdot$ inputs end at the prediction time $\cdot$ future MAP builds labels only $\cdot$ test windows are scored once per run};
 \end{tikzpicture}
-\caption{BSHI architecture and evaluation workflow. ECG and ART form the primary waveform input, with PPG evaluated as an optional branch. A residual CNN encodes cardiac-cycle structure, while an MLP encodes the selected physiological context and availability flags. Their fused representation supports event and burden forecasting under source-only and pooled evaluation protocols.}
+\caption{Data and operation flow of the study. Steps 1 to 6 curate the data: the two repositories are reduced to analyzable surgeries, harmonized to 100~Hz with gaps kept missing, quality-checked beat by beat, cut into causal prediction windows with future-MAP labels, and split by patient into mutually exclusive partitions. Steps 7 to 12 turn the curated windows into model inputs and forecasts: training-only feature selection (Fig.~\ref{fig:featureflow}), the beat-synchronous tensor and context, the compact store, augmentation, the network (Fig.~\ref{fig:network}), and evaluation. The bottom band lists the controls that keep evaluation information out of every fitted quantity.}
 \label{fig:methodology}
 \end{figure*}
 
@@ -163,23 +227,245 @@ The final training specification contains eight engineered ECG or ART parameters
 \end{tabularx}
 \end{table*}
 
-The neural context comprises these 13 physiological values and eight availability indicators, giving a \textbf{21-value context vector}. It replaces the 25-value context used in the neural input-recipe comparison, removing cross-signal summaries from the primary model. The five MAP-baseline variables remain required. Missing engineered values are imputed and standardized using training patients only, with availability flags preserved. The joint contribution of the values and their flags is assessed through domain classification and a missing-history ablation.
+The neural context comprises these 13 physiological values and two availability indicators, giving a \textbf{15-value context vector} (Section~\ref{sec:correlation}). It replaces the 25-value context used in the neural input-recipe comparison, removing cross-signal summaries from the primary model. The five MAP-baseline variables remain required. Missing engineered values are imputed and standardized using training patients only, with availability flags preserved. The joint contribution of the values and their flags is assessed through domain classification and a missing-history ablation.
 
-The short- and long-history pressure variables are selected as a bundle. Their complementary roles cover recent pressure direction, sustained drift, and instability relative to the patient's own history. The primary model uses all eight engineered values; a smaller context containing the original three plus five-minute robust pressure range provides a compactness ablation.
+The short- and long-history pressure variables are selected as a bundle. Their complementary roles cover recent pressure direction, sustained drift, and instability relative to the patient's own history. The primary model uses all eight engineered values; Section~\ref{sec:correlation} tests whether any of the 13 values is redundant before the inputs are frozen.
 
-\subsection{Network and Training Objective}
-A compact residual CNN encodes the beat image, while an MLP encodes the 21-value context. Group normalization avoids batch-dependent normalization statistics. The approximately 2.85-million-parameter network combines these encoders through a shared fusion layer and a quality gate. Input dimensions, normalization statistics, and active feature masks are versioned with the model checkpoint.
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+% 1: inputs. Shaded bands are the ones the final recipe keeps.
+\node[badge] at (-0.2,2.15) {1};
+\node[anchor=west,font=\footnotesize\bfseries] at (0.1,2.15) {BSHI image $7\times60\times200$};
+\fill[vitalblue!30] (0.000,1.390) rectangle (2.700,1.750);
+\draw[gray!60] (0,1.390) rectangle (2.7,1.750);
+\node[font=\scriptsize] at (1.350,1.570) {ECG plane};
+\fill[vitalblue!30] (0.000,0.950) rectangle (2.700,1.310);
+\draw[gray!60] (0,0.950) rectangle (2.7,1.310);
+\node[font=\scriptsize] at (1.350,1.130) {ART plane};
+\draw[gray!60] (0,0.510) rectangle (2.7,0.870);
+\node[font=\scriptsize] at (1.350,0.690) {PPG plane (off)};
+\fill[vitalblue!30] (0.000,0.070) rectangle (2.700,0.430);
+\draw[gray!60] (0,0.070) rectangle (2.7,0.430);
+\node[font=\scriptsize] at (1.350,0.250) {MAP plane};
+\fill[vitalblue!30] (2.025,-0.370) rectangle (2.700,-0.010);
+\draw[gray!60] (0,-0.370) rectangle (2.7,-0.010);
+\node[font=\scriptsize] at (1.350,-0.190) {timing: RR band};
+\fill[vitalblue!30] (0.000,-0.810) rectangle (1.350,-0.450);
+\draw[gray!60] (0,-0.810) rectangle (2.7,-0.450);
+\node[font=\scriptsize] at (1.350,-0.630) {morphology: 4 ART bands};
+\fill[vitalblue!30] (0.000,-1.250) rectangle (1.350,-0.890);
+\draw[gray!60] (0,-1.250) rectangle (2.7,-0.890);
+\node[font=\scriptsize] at (1.350,-1.070) {SQI: ECG and ART bands};
+\node[font=\scriptsize,anchor=north] at (1.35,-1.35) {beat masks $3\times60$};
+\node[badge] at (-0.2,-2.75) {1};
+\node[anchor=west,font=\footnotesize\bfseries] at (0.1,-2.75) {Context, 15 inputs};
+\fill[compactgreen!45] (0.00,-3.55) rectangle (0.18,-3.15);
+\fill[compactgreen!45] (0.18,-3.55) rectangle (0.36,-3.15);
+\fill[compactgreen!45] (0.36,-3.55) rectangle (0.54,-3.15);
+\fill[compactgreen!45] (0.54,-3.55) rectangle (0.72,-3.15);
+\fill[compactgreen!45] (0.72,-3.55) rectangle (0.90,-3.15);
+\fill[vitalblue!45] (0.90,-3.55) rectangle (1.08,-3.15);
+\fill[moverorange!45] (1.08,-3.55) rectangle (1.26,-3.15);
+\fill[moverorange!45] (1.26,-3.55) rectangle (1.44,-3.15);
+\fill[moverorange!45] (1.44,-3.55) rectangle (1.62,-3.15);
+\fill[moverorange!45] (1.62,-3.55) rectangle (1.80,-3.15);
+\fill[moverorange!45] (1.80,-3.55) rectangle (1.98,-3.15);
+\fill[moverorange!45] (1.98,-3.55) rectangle (2.16,-3.15);
+\fill[moverorange!45] (2.16,-3.55) rectangle (2.34,-3.15);
+\fill[gray!40] (2.34,-3.55) rectangle (2.52,-3.15);
+\fill[gray!40] (2.52,-3.55) rectangle (2.70,-3.15);
+\draw[gray!60] (0,-3.55) rectangle (2.7,-3.15);
+\node[font=\scriptsize,anchor=north west,text width=2.7cm,align=left,inner sep=0pt] at (0,-3.7) {\textcolor{compactgreen!85!black}{5 MAP}, \textcolor{vitalblue}{1 ECG}, \textcolor{moverorange!90!black}{7 ART} values,\\ 2 availability flags};
+% 2 to 5: image encoder
+\node[netbox,fill=vitalblue!8,text width=2.2cm] (gate) at (4.45,0.25) {\textbf{Recipe mask}\\ PPG and cross-signal\\ bands set to zero\\[2pt] \textbf{SQI gate}\\ weights $2\sigma(\cdot)$ per beat\\ for ECG and ART};
+\node[netbox,fill=vitalblue!8,text width=1.75cm] (stem) at (6.95,0.25) {\textbf{Stem}\\ conv $3\times7$\\ stride (1, 2)\\ GroupNorm\\ SiLU};
+\node[font=\scriptsize] at (6.95,-1.45) {$32\times60\times100$};
+\node[netbox,fill=vitalblue!16,minimum width=1.2cm,minimum height=2.5cm,text width=1.0cm] (s1) at (8.85,0.25) {Stage 1\\ 32 ch};
+\node[font=\scriptsize] at (8.85,-1.45) {$60\times100$};
+\node[netbox,fill=vitalblue!16,minimum width=1.2cm,minimum height=1.95cm,text width=1.0cm] (s2) at (10.2,0.25) {Stage 2\\ 64 ch};
+\node[font=\scriptsize] at (10.2,-1.45) {$30\times50$};
+\node[netbox,fill=vitalblue!16,minimum width=1.2cm,minimum height=1.45cm,text width=1.0cm] (s3) at (11.55,0.25) {Stage 3\\ 128 ch};
+\node[font=\scriptsize] at (11.55,-1.45) {$15\times25$};
+\node[netbox,fill=vitalblue!16,minimum width=1.2cm,minimum height=1.05cm,text width=1.0cm] (s4) at (12.9,0.25) {Stage 4\\ 256 ch};
+\node[font=\scriptsize] at (12.9,-1.45) {$8\times13$};
+\node[netbox,fill=vitalblue!8,text width=1.25cm] (pool) at (14.5,0.25) {\textbf{Global}\\ \textbf{average}\\ \textbf{pool}\\ 256};
+\node[anchor=south,font=\footnotesize] at (10.875,1.55) {Residual stages, two blocks each};
+\draw[netarrow] (2.8,0.25) to (gate.west);
+\draw[netarrow] (gate.east) to (stem.west);
+\draw[netarrow] (stem.east) to (s1.west);
+\draw[netarrow] (s1.east) to (s2.west);
+\draw[netarrow] (s2.east) to (s3.west);
+\draw[netarrow] (s3.east) to (s4.west);
+\draw[netarrow] (s4.east) to (pool.west);
+% 6 and 7: context encoder and shared layers
+\node[netbox,fill=compactgreen!10,text width=2.6cm] (ctx) at (4.7,-3.35) {\textbf{Context MLP}\\ $15\!\to\!64\!\to\!128\!\to\!64$\\ LayerNorm, SiLU\\ dropout 0.1};
+\node[netbox,fill=gray!12,text width=2.6cm] (fuse) at (8.45,-3.35) {\textbf{Shared layers}\\ concat $256+64$\\ $320\!\to\!256\!\to\!128$\\ SiLU, dropout 0.2};
+\draw[netarrow] (2.8,-3.35) to (ctx.west);
+\draw[netarrow] (ctx.east) to (fuse.west);
+\draw[netarrow] (pool.south) |- (8.45,-1.85) to (fuse.north);
+% 8: heads, outputs and losses
+\node[netbox,fill=moverorange!12,text width=2.0cm] (h1) at (11.75,-2.4) {\textbf{Event head}\\ $128\to64\to1$};
+\node[netbox,fill=moverorange!12,text width=2.0cm] (h2) at (11.75,-3.35) {\textbf{MAP-drop head}\\ $128\to64\to1$};
+\node[netbox,fill=moverorange!12,text width=2.0cm] (h3) at (11.75,-4.3) {\textbf{AUT65 head}\\ $128\to64\to2$};
+\node[netbox,text width=3.5cm] (o1) at (15.35,-2.4) {IOH risk $\sigma(z)$ within 5 min\\ BCE: $\mathcal{L}_{\mathrm{event}}$};
+\node[netbox,text width=3.5cm] (o2) at (15.35,-3.35) {MAP drop (mmHg)\\ Huber: $\mathcal{L}_{\Delta\mathrm{MAP}}$};
+\node[netbox,text width=3.5cm] (o3) at (15.35,-4.3) {$P(\mathrm{AUT}_{65}>0)$ and size\\ BCE and Huber: $\mathcal{L}_{\mathrm{occ}}$, $\mathcal{L}_{\mathrm{mag}}$};
+\node[netbox,text width=6.2cm] (loss) at (13.95,-5.45) {$\mathcal{L}=\mathcal{L}_{\mathrm{event}}+0.3\,\mathcal{L}_{\Delta\mathrm{MAP}}+0.3\,(\mathcal{L}_{\mathrm{occ}}+\mathcal{L}_{\mathrm{mag}})$};
+\foreach \h in {h1,h2,h3}{\draw[netarrow] (fuse.east) to (\h.west);}
+\draw[netarrow] (h1.east) to (o1.west);
+\draw[netarrow] (h2.east) to (o2.west);
+\draw[netarrow] (h3.east) to (o3.west);
+\draw[gray!45!black,line width=0.6pt] (o1.east) to ++(0.22,0) coordinate (r1) (o2.east) to ++(0.22,0) (o3.east) to ++(0.22,0);
+\draw[netarrow] (r1) |- (loss.east);
+\node[badge] at (gate.north west) {2};
+\node[badge] at (stem.north west) {3};
+\node[badge] at (s1.north west) {4};
+\node[badge] at (pool.north west) {5};
+\node[badge] at (ctx.north west) {6};
+\node[badge] at (fuse.north west) {7};
+\node[badge] at (h1.north west) {8};
+% training protocols
+\node[anchor=west,font=\footnotesize\bfseries] at (0,-6.1) {Training protocols (notebook setting \code{PROTOCOL})};
+\node[netbox,fill=gray!6,text width=5.25cm,anchor=north west] at (0,-6.4) {\textbf{\code{pooled}}\\ train: training patients of both hospitals\\ select epoch: pooled validation\\ evaluate once: pooled test and each hospital};
+\node[netbox,fill=gray!6,text width=5.25cm,anchor=north west] at (5.85,-6.4) {\textbf{\code{vitaldb_to_mover}}\\ train and select: VitalDB only\\ evaluate once: all stored MOVER windows\\ and the MOVER test patients};
+\node[netbox,fill=gray!6,text width=5.25cm,anchor=north west] at (11.7,-6.4) {\textbf{\code{mover_to_vitaldb}}\\ train and select: MOVER only\\ evaluate once: all stored VitalDB windows\\ and the VitalDB test patients};
+\end{tikzpicture}
+\caption{Step-by-step structure of the final BSHI network. (1) Inputs: the beat-synchronous image, where shaded bands are those kept by the \code{ea_ind} recipe, and the 15-input context. (2) The recipe mask and the SQI quality gate. (3) The stem and (4) four residual stages, with channels inside each block and the beat-by-phase size below it. (5) Global pooling. (6) The context MLP. (7) Two shared layers. (8) Three heads and their losses, combined into one weighted objective. The bottom row gives the three training protocols.}
+\label{fig:network}
+\end{figure*}
 
-The multi-task objective is
+\subsection{Network Architecture}
+\label{sec:architecture}
+Fig.~\ref{fig:network} and Table~\ref{tab:layers} define the final network; shapes and parameter counts are read from the implemented model with forward hooks. Processing follows eight steps.
+\begin{enumerate}
+\item \emph{Inputs.} The BSHI tensor holds seven $60\times200$ planes (ECG, ART, PPG, MAP, timing, morphology, and SQI) for the 60 most recent beats, with beat masks marking usable beats of each waveform. The context holds the 13 values and two availability flags of Section~\ref{sec:correlation}, standardized with the training statistics of the chosen protocol.
+\item \emph{Recipe mask and quality gate.} The \code{ea_ind} recipe multiplies the tensor by a fixed mask that removes the PPG plane and every cross-signal band. It keeps the ECG, ART, and MAP planes, the RR band, the four ART morphology bands, and the ECG and ART quality bands. Two 1-D convolutions turn the per-beat SQI values and beat masks into weights $2\sigma(\cdot)$ for each waveform plane, starting at one.
+\item \emph{Stem.} A $3\times7$ convolution with stride 2 along the cardiac phase produces 32 channels of $60\times100$.
+\item \emph{Residual stages.} Four stages of two residual blocks with 32, 64, 128, and 256 channels halve the beat and phase resolution at stages 2 to 4, ending at $256\times8\times13$. Group normalization replaces batch normalization, so the prediction for a window never depends on the other windows in its batch.
+\item \emph{Pooling.} Global average pooling gives a 256-value image summary.
+\item \emph{Context encoder.} An MLP maps the 15 context inputs through 64, 128, and 64 units with layer normalization, SiLU activations, and dropout 0.1.
+\item \emph{Shared layers.} The 256 image and 64 context features are concatenated and passed through two shared layers of 256 and 128 units with SiLU and dropout 0.2.
+\item \emph{Heads.} Three heads with a 64-unit hidden layer produce the event logit, the scaled MAP drop, and the AUT65 occurrence logit and log-magnitude.
+\end{enumerate}
+The network has 2,957,463 parameters. On the RTX 3080 Ti it trains at 2,513 windows/s with batch 128 in bfloat16, using 2.64~GB of GPU memory, 99.4\% of the rate of the trial network. Both classification biases start at the log-odds of the training event rate and AUT65 occurrence rate, so early steps do not have to learn the base rates. The shared layers and heads run in single precision, because bfloat16 outputs carry about three significant digits and would tie thousands of predicted risks at an alarm threshold. A history-dropout augmentation hides the five-minute values and their flags in 15\% of training windows, so the network also learns the short-history case that is common in MOVER (Section~\ref{sec:augmentation}). The recorded input-recipe trials used the same image encoder with a two-layer context MLP ($25\to64\to64$), one 128-unit fusion layer, and linear heads (2,846,807 parameters); their reported results describe that trial network. Table~\ref{tab:rationale} traces each design choice to the EDA evidence behind it.
+
+\begin{table}[!t]
+\caption{Layers of the final network: output shape per window and parameters, read with forward hooks.}
+\label{tab:layers}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}lYrr@{}}
+\toprule
+\textbf{Step} & \textbf{Layer} & \textbf{Output} & \textbf{Parameters}\\
+\midrule
+1 & Inputs (image; 15 context values) & $7\times60\times200$ & 0\\
+2 & SQI gate (two 1-D convolutions) & $3\times60$ & 499\\
+3 & Stem: $3\times7$ conv., GroupNorm, SiLU & $32\times60\times100$ & 4,768\\
+4 & Residual stage 1 (two blocks) & $32\times60\times100$ & 37,120\\
+4 & Residual stage 2 (two blocks) & $64\times30\times50$ & 131,712\\
+4 & Residual stage 3 (two blocks) & $128\times15\times25$ & 525,568\\
+4 & Residual stage 4 (two blocks) & $256\times8\times13$ & 2,099,712\\
+5 & Global average pooling & $256$ & 0\\
+6 & Context MLP with LayerNorm & $64$ & 17,984\\
+7 & Shared fusion layers & $128$ & 115,072\\
+8 & Event head & $1$ & 8,321\\
+8 & MAP-drop head & $1$ & 8,321\\
+8 & AUT65 head (occurrence, magnitude) & $2$ & 8,386\\
+\midrule
+ & Total & & 2,957,463\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!t]
+\caption{Evidence from the exploratory analysis and the design response in the final network.}
+\label{tab:rationale}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}YY@{}}
+\toprule
+\textbf{Evidence} & \textbf{Design response}\\
+\midrule
+Events in 3.08\% of VitalDB and 5.74\% of MOVER windows & Cross-entropy at natural prevalence, prior-bias start, epoch selection on validation AUPRC\\
+AUT65 is zero in 85.6\% and 77.4\% of windows & Two-part AUT65 head; magnitude loss only where AUT65 $>0$\\
+Right-skewed future MAP drops & Huber loss on a scaled target\\
+AUROC falls from about 0.96 at 0 to 60~s to about 0.79 at 180 to 240~s & Five-minute context enters the shared layers; results reported by lead time\\
+Cross-signal and PPG inputs identify the hospital & \code{ea_ind} recipe, per-window normalization, group and layer normalization, no hospital input\\
+Five-minute ART history present in 83.1\% of MOVER training windows & Availability flags and history dropout\\
+Correlated MAP summaries still add information & All 13 values kept; compact context MLP with layer normalization\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Loss Functions}
+\label{sec:loss}
+The three tasks are trained with one objective. For a batch of $N$ windows, let $z_i$ be the event logit of window $i$, $y_i\in\{0,1\}$ its event label, and $\sigma(z)=1/(1+e^{-z})$. The event loss is the binary cross-entropy over every window:
 \begin{equation}
-\mathcal{L}=\mathcal{L}_{\mathrm{event}}+0.3\mathcal{L}_{\Delta\mathrm{MAP}}+0.3\mathcal{L}_{\mathrm{AUT}}.
+\mathcal{L}_{\mathrm{event}}=-\frac{1}{N}\sum_{i=1}^{N}\big[y_i\log\sigma(z_i)+(1-y_i)\log(1-\sigma(z_i))\big].
 \end{equation}
-Event risk uses binary cross-entropy. Pressure drop uses Huber loss on a training-standardized target. AUT65 uses a two-part loss: occurrence of nonzero burden plus Huber loss on its standardized $\log(1+\mathrm{AUT}_{65})$ magnitude, with the magnitude loss applied only when burden is positive and observed. The auxiliary loss weights are fixed at 0.3. A classification-only ablation isolates the contribution of the pressure-drop and burden objectives to event discrimination.
+It is computed at natural prevalence without class weighting, so predicted risks remain probabilities; the low base rate is handled by the prior-bias start and by selecting the epoch on validation AUPRC. The two regression targets use the Huber function
+\begin{equation}
+h_\delta(r)=\begin{cases}\tfrac{1}{2}r^2, & |r|\le\delta,\\ \delta\big(|r|-\tfrac{1}{2}\delta\big), & |r|>\delta,\end{cases}\qquad\delta=1,
+\end{equation}
+which is quadratic for small errors and linear for large ones, so the long right tail of large drops does not dominate the gradient. Targets exist only where the future MAP is sufficiently observed, so every regression term is a masked mean over the observed windows, with mask $m_i\in\{0,1\}$:
+\begin{equation}
+\mathrm{mean}_m(v)=\frac{\sum_{i}m_i v_i}{\max\!\big(1,\sum_{i}m_i\big)}.
+\end{equation}
+Dividing by the observed count, rather than by $N$, keeps a batch with few observed targets from shrinking the loss. With $\hat d_i$ the predicted drop in scaled units and $s_\Delta$ the standard deviation of the observed drop in the training windows of the protocol (11.0~mmHg for the pooled protocol), the MAP-drop loss is
+\begin{equation}
+\mathcal{L}_{\Delta\mathrm{MAP}}=\mathrm{mean}_{m^{\Delta}}\Big(h_1\big(\hat d_i-\Delta\mathrm{MAP}_i/s_\Delta\big)\Big).
+\end{equation}
+AUT65 is zero in most windows, so it is learned in two parts. The occurrence logit $z^{\mathrm{occ}}_i$ is trained with binary cross-entropy $\ell_{\mathrm{BCE}}$ on every observed window, and the magnitude $\hat a_i$ with the Huber loss only where AUT65 is positive:
+\begin{align}
+\mathcal{L}_{\mathrm{occ}}&=\mathrm{mean}_{m^{\mathrm{aut}}}\Big(\ell_{\mathrm{BCE}}\big(z^{\mathrm{occ}}_i,\mathbb{I}\{\mathrm{AUT}_{65,i}>0\}\big)\Big),\\
+\mathcal{L}_{\mathrm{mag}}&=\mathrm{mean}_{m^{\mathrm{mag}}}\Big(h_1\big(\hat a_i-\tilde a_i\big)\Big),\\
+\tilde a_i&=\frac{\log(1+\mathrm{AUT}_{65,i})-\mu_a}{s_a},
+\end{align}
+where $m^{\mathrm{mag}}_i=m^{\mathrm{aut}}_i\,\mathbb{I}\{\mathrm{AUT}_{65,i}>0\}$, and $\mu_a$ and $s_a$ are the mean and standard deviation of $\log(1+\mathrm{AUT}_{65})$ over positive training windows (1.235 and 0.971 for the pooled protocol). The logarithm compresses the heavy tail of large burdens. The objective is
+\begin{equation}
+\mathcal{L}=\mathcal{L}_{\mathrm{event}}+0.3\,\mathcal{L}_{\Delta\mathrm{MAP}}+0.3\,\big(\mathcal{L}_{\mathrm{occ}}+\mathcal{L}_{\mathrm{mag}}\big),
+\end{equation}
+with weights of 0.3 so that the auxiliary tasks shape the shared representation without overriding event discrimination. The expected burden combines both AUT65 outputs,
+\begin{equation}
+\widehat{\mathrm{AUT}}_{65}=\sigma\big(z^{\mathrm{occ}}\big)\,\max\!\Big(0,\ \exp\big(\mu_a+s_a\hat a\big)-1\Big)\ \text{mmHg}\cdot\text{min}.
+\end{equation}
+Training stops when validation AUPRC has not improved by 0.0005 for five epochs, and the best epoch is restored. The classification-only ablation (\code{TASKS = 'event_only'}) sets both auxiliary weights to zero and isolates the contribution of the MAP-drop and burden objectives.
+
+\subsection{Training Protocols}
+\label{sec:protocols}
+Table~\ref{tab:protocols} defines the three protocols. All use the pooled patient partition, so no patient appears in two roles. Training reads every second window of each training case, because neighboring windows 30~s apart are nearly identical, and all validation and test windows. Context standardization, loss target scales, and the starting biases are fitted on the training windows of the protocol, and the alarm threshold is fixed at 90\% specificity on its validation set. In the transfer protocols the target hospital never trains, never selects an epoch, and never fits a statistic. The training notebook exposes these choices in one settings cell: \code{PROTOCOL}, \code{INPUT_RECIPE}, \code{CONTEXT}, \code{WINDOWS}, \code{TASKS}, \code{EPOCHS}, \code{SEED}, and \code{HISTORY_DROPOUT}. Training can be paused at any time and resumes from the last completed epoch with the optimizer, schedule, early-stopping state, and random-number states restored. The evaluation sets of a run are scored once; a guard file prevents a second pass.
+
+\begin{table*}[!t]
+\caption{Training protocols on the primary ECG+ART cohort. Each entry gives windows (positive windows; patients) held in the compact store.}
+\label{tab:protocols}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}p{2.9cm}YYY@{}}
+\toprule
+\textbf{Protocol} & \textbf{Training set} & \textbf{Validation: epoch and threshold} & \textbf{Evaluated once}\\
+\midrule
+\code{pooled} & Both hospitals: 320,614 (10,020; 2,366) & Both hospitals: 135,979 (4,337; 508) & Pooled test: 129,934 (4,062; 509); VitalDB test 121,843 (3,643; 445); MOVER test 8,091 (419; 64)\\
+\code{vitaldb_to_mover} & VitalDB: 304,246 (9,227; 2,103) & VitalDB: 126,500 (3,931; 443) & All stored MOVER windows: 33,938 (1,618; 392); MOVER test patients 8,091 (419; 64)\\
+\code{mover_to_vitaldb} & MOVER: 16,368 (793; 263) & MOVER: 9,479 (406; 65) & All stored VitalDB windows: 552,589 (16,801; 2,991); VitalDB test patients 121,843 (3,643; 445)\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Data Augmentation}
+\label{sec:augmentation}
+Augmentation is applied where the EDA shows a real gap between the hospitals. Five-minute history is missing far more often in MOVER than in VitalDB, so history dropout hides it during training. For each training window $i$, with $b_i\sim\mathrm{Bernoulli}(p)$ and $p=0.15$,
+\begin{equation}
+\tilde x_{ij}\leftarrow(1-b_i)\,\tilde x_{ij}\ \ (j\in\mathcal{L}),\qquad f_{ig}\leftarrow(1-b_i)\,f_{ig}\ \ (g\in\mathcal{G}_{\mathcal{L}}),
+\end{equation}
+where $\mathcal{L}$ holds the five five-minute context values and $\mathcal{G}_{\mathcal{L}}$ their two availability flags. A standardized value of zero equals the training-median imputation used for genuinely missing history, so an augmented window looks exactly like a real short-history window. Validation and test windows are never augmented.
+
+Acquisition artifacts are simulated by a perturbation suite. MOVER-style capture gaps draw valid-run lengths from the measured MOVER distribution (median run 6~s, median gap 3~s) along each window's beat clock and remove the beats that straddle a run boundary. PPG dropout removes the PPG plane and bands for a whole window with probability $p_w$ or for single beats with probability $p_b$. ECG noise adds $\epsilon\sim\mathcal{N}\big(0,\,P_{\mathrm{ECG}}10^{-\mathrm{SNR}/10}\big)$, where $P_{\mathrm{ECG}}$ is the window's ECG power over valid beats. ART damping replaces the arterial trace with a $w$-sample moving average, ART flatline replaces a share of beats with their mean while the masks stay set, and timing jitter shifts each beat along the cardiac-phase axis by a normally distributed delay. In the primary configuration only history dropout changes the training data; the perturbation suite stress-tests whether the quality gate down-weights corrupted modalities and how gracefully discrimination degrades.
 
 \subsection{Comparison Models and Evaluation}
-The comparison includes the five-variable MAP baseline, ART-only, raw multimodal and time-frequency models, and matched BSHI variants. For the selected design, the key ablation sequence is BSHI without added scalar context, BSHI with the three initially selected parameters, and BSHI with all eight selected parameters. The SQI gate and optional PPG branch are then varied separately. Input dimensions, active groups, and patient eligibility are recorded for every run.
+The network is compared on identical windows with tabular models that use the same information: logistic regression and gradient boosting on the five MAP-baseline values, and gradient boosting on the 13 selected values. Raw-waveform and time-frequency encoders of the same windows complete the RQ1 comparison. Network ablations each change one setting of the final configuration: the MAP-only and ART-only recipes, the classification-only objective, the 25-value context of the earlier trials, and the PPG recipe (\code{eap_ind}) against the final recipe on the PPG-available windows. Input dimensions, active groups, and patient eligibility are recorded for every run.
 
-AUROC measures ranking across thresholds, while AUPRC is a necessary companion at approximately 3\% prevalence. Evaluation also includes calibration slope and intercept, Brier score, event sensitivity, lead time, and false alarms/hour. MAP-drop and AUT65 outputs use MAE and RMSE with explicit target masks. Dense time-ordered replay preserves the gray zone and difficult negatives rather than selecting only easily separated examples \cite{ref13,ref14}. Patient-cluster resampling is used for uncertainty because overlapping windows are not independent clinical observations.
+AUROC measures ranking across thresholds, while AUPRC is a necessary companion at approximately 3\% prevalence. Evaluation also reports the Brier score, calibration slope and intercept, and sensitivity and specificity at an alarm threshold fixed at 90\% specificity on validation. Discrimination is reported by lead-time bin and inside the 65 to 75~mmHg gray zone. MAP-drop and AUT65 outputs use MAE and RMSE on observed targets, with the median and mean predictors as references, and AUT65 occurrence is also scored by AUROC. Dense time-ordered replay keeps the gray zone and difficult negatives rather than selecting only easily separated examples \cite{ref13,ref14}. Patient-cluster bootstrap intervals are used because overlapping windows are not independent clinical observations.
 
 \section{Exploratory Data Analysis}
 \label{sec:eda}
@@ -294,10 +580,44 @@ Figure~\ref{fig:quality} compares the full distributions rather than only their 
 \label{fig:quality}
 \end{figure*}
 
+\subsection{Data Validation, Cleaning, and Preprocessing}
+\label{sec:cleaning}
+Table~\ref{tab:cleaning} collects the checks applied before any model sees the data. They remove unusable recordings, keep gaps visible instead of filling them, and verify that derived measurements agree with independent sources. Missing data are never interpolated across capture gaps: an absent beat becomes a masked beat, and an absent context value becomes a flagged value.
+
+\begin{table*}[!t]
+\caption{Data validation and cleaning checks, in pipeline order.}
+\label{tab:cleaning}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}p{3.2cm}YY@{}}
+\toprule
+\textbf{Check} & \textbf{Rule} & \textbf{Outcome}\\
+\midrule
+Case selection & ECG lead II, invasive ART, PPG, and numeric MAP present; duration, missingness, and MAP-density filters & 3,185 VitalDB and 420 MOVER surgeries\\
+MOVER capture rule & At least 30 minutes of analyzable windows with at least 75\% valid samples & 2,669 MOVER waveform-hours retained\\
+Storage integrity & Checksums and completeness verified before stored cases are reused & Partial or corrupted outputs are never reused silently\\
+Resampling & Anti-aliased resampling to 100~Hz; gaps stay missing & 87\% of VitalDB and 59.5\% of MOVER waveform time analyzable\\
+Beat validity & Per-beat, per-signal validity masks; nonfunctional ECG excluded from beat analyses & Valid-beat share 96.7\% and 88.8\%; 68 VitalDB cases excluded\\
+Timing plausibility & ECG-to-PPG delays checked for every case & 94 MOVER cases with implausibly late PPG identified\\
+Measurement agreement & Native pressures compared with the beat store; heart rate compared across ECG, ART, and PPG & Median absolute difference 0.24 to 0.44~mmHg; Spearman $\rho\ge0.998$\\
+Parameter extraction & 157 native parameters and coverage fields per case & 3,493 cases, no failures\\
+Window and label validity & Numeric MAP at most 10~s old; future coverage and gap checks; already hypotensive windows excluded & Unobserved targets masked from the regression losses\\
+Context completeness & MAP baseline required for parameter analyses & One core window excluded\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+Preprocessing scales every input without using evaluation patients. The waveform planes use only the window itself: ECG and PPG become robust z-scores, $(x-\mathrm{med}_w)/\mathrm{IQR}_w$ over the window's valid samples, clipped to $\pm8$; ART keeps absolute pressure through the fixed scaling $(P-80)/40$; derived timing and morphology bands use within-window z-scores clamped to $\pm6$; and SQI stays on $[0,1]$. Each context value $x_j$ is standardized with the statistics of the protocol's training windows,
+\begin{align}
+\tilde x_{ij}&=\operatorname{clip}\!\left(\frac{x_{ij}-\mathrm{med}_j}{s_j},\,-6,\,6\right),\\
+s_j&=\max\!\left(\frac{\mathrm{IQR}_j}{1.349},\ \frac{\mathrm{SD}_j}{2}\right),
+\end{align}
+where $\mathrm{IQR}_j/1.349$ equals the standard deviation for normally distributed data and the $\mathrm{SD}_j/2$ floor prevents a near-zero scale for discrete values. A missing value is set to $\tilde x_{ij}=0$, the training median, and its availability flag records the absence.
+
 \subsection{Prediction Windows, Labels, and Splits}
 A prediction window requires adequate waveform validity and a recent numeric MAP, no older than 10~s. Positive-window prevalence is 3.08\% in VitalDB and 5.74\% in MOVER. The median onset lead time is approximately 128 and 126~s, respectively. MAP-drop distributions are right-skewed, and AUT65 is zero in 85.6\% of VitalDB and 77.4\% of MOVER windows, motivating the two-part burden target rather than ordinary regression on all windows.
 
-The pooled patient allocation was approximately 70/15/15 (Table~\ref{tab:splits}). Beat and label restrictions reduce the development cohort to 638,827 training windows from 2,366 patients and 135,979 validation windows from 508 patients. The latter includes 9,479 MOVER windows from 65 patients, with 406 positive windows. A separate within-dataset split also exists, but its labels are not interchangeable with the pooled split. A patient can be training in one split definition and test in the other; clean comparisons must use one definition consistently.
+The pooled patient allocation was approximately 70/15/15 (Table~\ref{tab:splits}). Partitions are assigned once, at the patient level, so all surgeries and overlapping windows of a patient stay together, and every training run verifies that no patient appears in two partitions before it starts. Beat and label restrictions reduce the development cohort to 638,827 training windows from 2,366 patients and 135,979 validation windows from 508 patients. The latter includes 9,479 MOVER windows from 65 patients, with 406 positive windows. A separate within-dataset split also exists, but its labels are not interchangeable with the pooled split. A patient can be training in one split definition and test in the other; clean comparisons must use one definition consistently.
 
 \begin{table}[!t]
 \caption{Pooled splits in the broad label-eligible cohort, before core restrictions. Positive windows overlap in time.}
@@ -315,15 +635,15 @@ Test & 524 & 169,771 & 5,718\\
 \end{tabular}
 \end{table}
 
-Figure~\ref{fig:labels} shows the class imbalance, onset timing, and severity distributions that determine the loss functions and evaluation metrics.
+Figure~\ref{fig:labels} shows the class imbalance, onset timing, and severity distributions that determine the loss functions and evaluation metrics. Within each hospital the positive share differs across the three partitions by at most 0.12 percentage points in VitalDB and 0.90 in MOVER, whose smaller patient count makes its partitions noisier; no partition is easier by construction.
 
 \begin{figure*}[!tp]
 \centering
 \begin{tikzpicture}
 \begin{groupplot}[reportaxis,group style={group size=2 by 2,horizontal sep=1.5cm,vertical sep=2cm},width=0.42\textwidth,height=4.4cm]
-\nextgroupplot[title={Positive-window prevalence},ybar=3pt,bar width=10pt,xmin=0.5,xmax=3.5,ymin=0,ymax=7.5,xtick={1,2,3},xticklabels={Train,Validation,Test},xlabel={Within-dataset split},ylabel={Positive windows (\%)},legend to name=labellegend,legend style={legend columns=2,draw=none,font=\small}]
-\addplot[fill=vitalblue!65,draw=vitalblue] coordinates {(1,3.04) (2,3.12) (3,3.25)};
-\addplot[fill=moverorange!65,draw=moverorange] coordinates {(1,5.58) (2,5.72) (3,6.57)};
+\nextgroupplot[title={Positive-window prevalence},ybar=3pt,bar width=10pt,xmin=0.5,xmax=3.5,ymin=0,ymax=7.5,xtick={1,2,3},xticklabels={Train,Validation,Test},xlabel={Pooled patient split (core cohort)},ylabel={Positive windows (\%)},legend to name=labellegend,legend style={legend columns=2,draw=none,font=\small}]
+\addplot[fill=vitalblue!65,draw=vitalblue] coordinates {(1,3.03) (2,3.11) (3,2.99)};
+\addplot[fill=moverorange!65,draw=moverorange] coordinates {(1,4.84) (2,4.28) (3,5.18)};
 \legend{VitalDB,MOVER}
 \nextgroupplot[title={Time to hypotension onset},xlabel={Lead time (s)},ylabel={Density (1/s)},xmin=0,xmax=240]
 \addplot[const plot,color=vitalblue,thick,mark=none] coordinates {(0,0.002248) (8,0.002708) (16,0.003183) (24,0.003247) (32,0.003727) (40,0.003704) (48,0.004104) (56,0.003994) (64,0.004277) (72,0.00433) (80,0.004394) (88,0.004172) (96,0.004673) (104,0.004462) (112,0.004564) (120,0.004413) (128,0.004553) (136,0.004745) (144,0.004277) (152,0.004617) (160,0.0045) (168,0.004647) (176,0.0043) (184,0.004477) (192,0.004553) (200,0.004628) (208,0.004217) (216,0.004507) (224,0.004624) (232,0.004156) (240,0.004156)};
@@ -337,7 +657,7 @@ Figure~\ref{fig:labels} shows the class imbalance, onset timing, and severity di
 \end{groupplot}
 \end{tikzpicture}
 \par\smallskip\pgfplotslegendfromname{labellegend}
-\caption{Outcome distributions in the broad eligible cohort. Prevalence uses the original within-dataset patient splits. Event onsets span the evaluable lead-time interval; MAP-drop density is displayed up to 60~mmHg. AUT65 density includes only windows with nonzero burden, complementing the two-part burden objective.}
+\caption{Outcome distributions by hospital. Prevalence uses the mutually exclusive pooled patient partitions of the primary ECG+ART cohort as stored for training (every second training window). The other panels use the broad eligible cohort: event onsets span the evaluable lead-time interval, MAP-drop density is displayed up to 60~mmHg, and AUT65 density includes only windows with nonzero burden, complementing the two-part burden objective.}
 \label{fig:labels}
 \end{figure*}
 
@@ -7378,7 +7698,24 @@ Figures~\ref{fig:ladder} and~\ref{fig:roc} separate feature gains, learner capac
 \end{figure*}
 
 \subsection{Parameter Screening and Selection}
-The initial catalogue contained 147 forecasting candidates: 88 ART, 32 ECG, and 27 PPG parameters. Training-only screening considered coverage, partial association beyond the five MAP variables, patient-grouped incremental discrimination, transfer direction, hospital identifiability, and redundancy. Coverage required at least 90\% overall and 85\% in MOVER. Domain AUROC above 0.70 or strong redundancy with current MAP restricted eligibility. Of six feasible candidates, forward selection retained ECG SDNN, one-minute native ART pressure slope, and minimum post-peak dP/dt as the compact three-parameter addition.
+Fig.~\ref{fig:featureflow} summarizes the complete selection flow, from 147 candidates to the 15 network inputs. The initial catalogue contained 147 forecasting candidates: 88 ART, 32 ECG, and 27 PPG parameters. Training-only screening considered coverage, partial association beyond the five MAP variables, patient-grouped incremental discrimination, transfer direction, hospital identifiability, and redundancy. Coverage required at least 90\% overall and 85\% in MOVER. Domain AUROC above 0.70 or strong redundancy with current MAP restricted eligibility. Of six feasible candidates, forward selection retained ECG SDNN, one-minute native ART pressure slope, and minimum post-peak dP/dt as the compact three-parameter addition.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+\tikzset{flowbox/.style={netbox,font=\scriptsize,text width=2.35cm,minimum height=2.05cm}}
+\node[flowbox,fill=gray!8] (f1) at (1.3,0) {{\footnotesize\textbf{Candidates}}\\ 147 parameters\\ 88 ART, 32 ECG,\\ 27 PPG};
+\node[flowbox,fill=vitalblue!8] (f2) at (4.2,0) {{\footnotesize\textbf{Screening}}\\ coverage $\ge$90\%\\ MOVER $\ge$85\%\\ site AUROC $\le$0.70};
+\node[flowbox,fill=vitalblue!8] (f3) at (7.1,0) {{\footnotesize\textbf{Forward selection}}\\ 6 feasible, 3 kept\\ SDNN, ART slope,\\ minimum dP/dt};
+\node[flowbox,fill=vitalblue!8] (f4) at (10.0,0) {{\footnotesize\textbf{Missing-aware sets}}\\ 15 feature sets\\ 4 training options\\ inner patient check};
+\node[flowbox,fill=compactgreen!10] (f5) at (12.9,0) {{\footnotesize\textbf{Matched validation}}\\ 5 MAP + 8 selected\\ AUROC 0.882 pooled\\ 0.806 transfer};
+\node[flowbox,fill=compactgreen!10] (f6) at (15.8,0) {{\footnotesize\textbf{Correlation check}}\\ Spearman $|\rho|\ge0.90$\\ non-inferiority test\\ 13 values + 2 flags};
+\foreach \a/\b in {f1/f2,f2/f3,f3/f4,f4/f5,f5/f6}{\draw[netarrow] (\a.east) to (\b.west);}
+\node[netbox,fill=gray!6,text width=16.75cm,anchor=north,font=\scriptsize] at (8.55,-1.35) {\hyphenpenalty=10000 \exhyphenpenalty=10000 \textbf{Data used:} screening and fitting on pooled training patients (every third window of each case) $\cdot$ shortlist fixed before validation $\cdot$ matched comparison and pruning check on pooled and VitalDB-to-MOVER validation patients $\cdot$ test windows never used};
+\end{tikzpicture}
+\caption{Feature-selection flow, from 147 single-signal candidates to the 15 context inputs of the network. Screening and fitting use training patients only; the matched comparison (Table~\ref{tab:selection}) and the correlation-based pruning check (Section~\ref{sec:correlation}) use validation patients; no test window enters any decision. Site AUROC is the hospital-identification AUROC of a single parameter.}
+\label{fig:featureflow}
+\end{figure*}
 
 The missing-data analysis examined an important limitation of completeness-only screening. Five-minute ART variability had approximately 83.6\% MOVER coverage, just below the 85\% gate, despite substantial training-only incremental information. Missing-value-aware feature bundles retained those measurements without discarding patients. Histogram gradient boosting routed native missing values directly, and all compared models used the same core windows.
 
@@ -7458,7 +7795,102 @@ Large set, smoother & 147 & 0.8864 & 0.2780 & 0.8031 & 0.2064 & 0.991 \\
 
 Relative to the five-variable MAP baseline, the selected context improves pooled AUROC by $+0.0224$ [0.0175, 0.0280]. The transfer difference is $+0.0085$ [$-0.0140$, 0.0308], with AUPRC 0.2180 versus 0.2241 for MAP alone. The selection therefore rests on the combined evidence: a clear pooled gain, improved transfer over the three-feature set, and substantially lower hospital identifiability than the large feature pool.
 
-History availability remains clinically important. In MOVER windows with five-minute ART history, the selected context achieves source-only AUROC 0.8285 versus 0.8018 for MAP alone. Without that history, the corresponding values are 0.7349 and 0.7690. The model therefore retains short-history measurements and explicit availability indicators, and evaluation reports missing-history windows as a separate subgroup. A short-history fallback is included in the context ablation rather than removing these patients from the cohort.
+History availability remains clinically important. In MOVER windows with five-minute ART history, the selected context achieves source-only AUROC 0.8285 versus 0.8018 for MAP alone. Without that history, the corresponding values are 0.7349 and 0.7690. The model therefore retains short-history measurements and explicit availability indicators, and evaluation reports missing-history windows as a separate subgroup. The network learns a short-history fallback through history dropout during training (Section~\ref{sec:augmentation}) rather than removing these patients from the cohort.
+
+\subsection{Feature Correlation and Final Input Selection}
+\label{sec:correlation}
+After the matched comparison fixed the eight engineered parameters, their joint redundancy with the five MAP-baseline values was examined before the network inputs were frozen. For two values $u$ and $v$ observed together in a hospital's training windows, the Spearman coefficient is the Pearson correlation of their ranks,
+\begin{equation}
+\rho_{uv}=\frac{\sum_{i}\big(R(u_i)-\bar R_u\big)\big(R(v_i)-\bar R_v\big)}{\sqrt{\sum_{i}\big(R(u_i)-\bar R_u\big)^2\,\sum_{i}\big(R(v_i)-\bar R_v\big)^2}},
+\end{equation}
+where $R(\cdot)$ is the rank within the hospital and $\bar R$ its mean. Ranks make $\rho$ insensitive to the skew of the variability and drift measures and to any monotonic rescaling, and pairwise-complete windows keep values with missing five-minute history in the analysis. The matrix was computed separately for each hospital on every third training window of each case (202,845 VitalDB and 10,909 MOVER windows; Fig.~\ref{fig:correlation}).
+
+Three patterns stand out. The 60-second MAP level summaries are nearly interchangeable with current MAP: the mean has $\rho=0.98$ in both hospitals and the minimum 0.96 and 0.95. The two one-minute slopes, from the monitor MAP and from the ART pulse means, agree closely (0.94 and 0.97), as do the one-minute variability measures (0.85 and 0.86) and the five-minute drift and slope (0.87 and 0.86). Pulse decay behaves differently: minimum dP/dt falls as pressure rises ($\rho=-0.47$ and $-0.32$ with current MAP). Signs and magnitudes match between the hospitals, so the dependence structure itself transfers.
+
+A value is a pruning candidate when it is redundant with a retained partner $v$ in both hospitals,
+\begin{equation}
+\min\big(|\rho^{\mathrm{V}}_{uv}|,\,|\rho^{\mathrm{M}}_{uv}|\big)\ge0.90,
+\end{equation}
+where V and M denote VitalDB and MOVER. Current MAP is never dropped; otherwise the value kept is the one with higher minimum coverage across hospitals, then lower univariate hospital AUROC, then stronger correlation with the future drop. High correlation does not prove that a value is uninformative, so every candidate set $D$ must also pass a non-inferiority test against all 13 values with the matched gradient-boosting design:
+\begin{align}
+&\Delta^{\mathrm{pool}}(D)\ge-0.002,\qquad \Delta^{\mathrm{trans}}(D)\ge-0.003,\nonumber\\
+&\Delta^{\mathrm{hosp}}(D)\le0.001,
+\end{align}
+where each $\Delta$ is the AUROC without $D$ minus the AUROC with all 13 values, on pooled validation (0.8817 for all values), VitalDB-to-MOVER validation (0.8058), and hospital identification, respectively. Intervals use 200 paired patient-cluster bootstrap samples, and candidates are restored one at a time, least redundant first, until the test passes.
+
+The rule flags the 60-second MAP mean and minimum, which are redundant with current MAP, and the 60-second MAP slope, which is redundant with the ART slope. Removing all three changes pooled AUROC by $-$0.0021 [$-$0.0036, $-$0.0006], just beyond the margin. Removing the two level summaries changes transfer AUROC by $-$0.0030 [$-$0.0084, 0.0028] and raises hospital-identification AUROC by 0.0033. Removing only the 60-second mean changes transfer AUROC by $-$0.0044 [$-$0.0100, 0.0021]. No candidate set passes, so all 13 values are kept: correlated summaries of the same pressure still carry complementary information about its minimum, spread, and direction.
+
+Availability flags follow the same logic. With $a_{iu}=1$ when value $u$ is present in window $i$, two flags merge when their masks agree in nearly every window of both hospitals,
+\begin{equation}
+\min_{h\in\{\mathrm{V},\mathrm{M}\}}\ \frac{1}{n_h}\sum_{i\in h}\mathbb{I}\{a_{iu}=a_{iv}\}\ge0.99,
+\end{equation}
+and a flag is dropped when its value is present in more than 99.9\% of windows in both hospitals. The three one-minute ART values are always present, so their indicators are constant and are removed. The four five-minute ART values share one mask (agreement at least 99.99\%) and need a single flag, while ECG SDNN agrees with them in only 95.3\% of windows and keeps its own. The network therefore receives 15 context inputs, 13 values and 2 flags, in place of the 21 planned (Table~\ref{tab:finalinputs}).
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[x=0.80cm,y=0.62cm]
+\foreach \row [count=\i] in {{1.00,0.98,0.95,0.26,0.14,0.19,0.13,-0.32,0.24,0.24,-0.00,0.22,0.23},{0.98,1.00,0.97,0.26,-0.01,0.20,-0.02,-0.33,0.25,0.23,-0.00,0.18,0.21},{0.96,0.98,1.00,0.09,-0.03,0.15,-0.04,-0.30,0.15,0.08,-0.08,0.14,0.18},{0.32,0.32,0.17,1.00,-0.00,0.28,0.00,-0.21,0.56,0.86,0.39,0.12,0.13},{0.15,0.01,-0.00,0.03,1.00,-0.06,0.97,0.02,-0.10,0.03,-0.03,0.35,0.18},{0.15,0.16,0.11,0.33,-0.04,1.00,-0.06,-0.03,0.44,0.28,0.33,0.04,0.08},{0.14,-0.01,-0.02,0.02,0.94,-0.05,1.00,0.02,-0.10,0.02,-0.03,0.33,0.18},{-0.47,-0.48,-0.46,-0.21,-0.01,-0.07,0.01,1.00,-0.22,-0.22,0.05,-0.12,-0.15},{0.29,0.30,0.21,0.56,-0.06,0.45,-0.06,-0.22,1.00,0.57,0.67,0.06,0.13},{0.29,0.29,0.15,0.85,0.05,0.26,0.04,-0.19,0.54,1.00,0.47,0.11,0.11},{0.01,0.02,-0.05,0.37,-0.02,0.31,-0.02,0.03,0.69,0.43,1.00,0.10,0.13},{0.27,0.22,0.19,0.14,0.41,0.06,0.36,-0.17,0.07,0.13,0.07,1.00,0.86},{0.29,0.27,0.25,0.15,0.24,0.10,0.21,-0.20,0.13,0.14,0.11,0.87,1.00}}{
+ \foreach \v [count=\j] in \row{
+  \ifnum\i=\j
+   \fill[gray!22] (\j-1,-\i) rectangle ++(1,1);
+  \else
+   \pgfmathsetmacro{\cshade}{min(100,abs(\v)*100)}
+   \pgfmathtruncatemacro{\cneg}{\v<0}
+   \ifnum\cneg=1 \colorlet{cellcolor}{corrneg!\cshade!white}\else\colorlet{cellcolor}{corrpos!\cshade!white}\fi
+   \fill[cellcolor] (\j-1,-\i) rectangle ++(1,1);
+   \pgfmathtruncatemacro{\cdark}{abs(\v)>0.55}
+   \ifnum\cdark=1 \def\ctext{white}\else\def\ctext{black}\fi
+   \node[font=\scriptsize,text=\ctext] at (\j-0.5,-\i+0.5) {\pgfmathprintnumber[fixed,precision=2,zerofill]{\v}};
+  \fi
+ }
+}
+\draw[gray!70] (0,-13) rectangle (13,0);
+\foreach \lab [count=\k] in {{MAP current},{MAP mean 60 s},{MAP min 60 s},{MAP SD 60 s},{MAP slope 60 s},{ECG SDNN 300 s},{ART slope 60 s},{ART min dP/dt 60 s},{ART SD 300 s},{ART SD 60 s},{ART PP CV 300 s},{ART drift 1 vs 5 min},{ART slope 300 s}}{
+ \node[anchor=east,font=\footnotesize] at (-0.1,-\k+0.5) {\lab};
+ \node[anchor=west,rotate=90,font=\footnotesize] at (\k-0.5,0.1) {\lab};
+}
+\node[font=\footnotesize\bfseries,anchor=north west] at (0.1,-13.15) {Lower triangle: VitalDB};
+\node[font=\footnotesize\bfseries,anchor=north east] at (12.9,-13.15) {Upper triangle: MOVER};
+\shade[bottom color=corrneg,top color=white] (13.7,-13) rectangle (14.15,-6.5);
+\shade[bottom color=white,top color=corrpos] (13.7,-6.5) rectangle (14.15,0);
+\draw[gray!70] (13.7,-13) rectangle (14.15,0);
+\foreach \t/\y in {-1/-13,-0.5/-9.75,0/-6.5,0.5/-3.25,1/0}{
+ \draw[gray!70] (14.15,\y) to ++(0.12,0);
+ \node[anchor=west,font=\footnotesize] at (14.3,\y) {\pgfmathprintnumber[fixed,precision=1,zerofill]{\t}};
+}
+\node[rotate=90,font=\footnotesize] at (15.6,-6.5) {Spearman rank correlation $\rho$};
+\end{tikzpicture}
+\caption{Spearman rank correlation of the 13 context values on training windows only (every third window of each case; 202,845 VitalDB and 10,909 MOVER windows, pairwise-complete). Each pair appears twice, once per hospital. Red cells are positive and blue cells negative correlations on a fixed scale from $-1$ to $1$; the gray diagonal is the value itself.}
+\label{fig:correlation}
+\end{figure*}
+
+\begin{table*}[!t]
+\caption{Final model inputs. Coverage is the share of training windows with the value present; $\rho$ is the Spearman correlation with the future MAP drop on the same windows. The six one-minute and duplicate availability indicators are removed as described in the text.}
+\label{tab:finalinputs}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}p{2.9cm}p{0.9cm}p{1.35cm}p{2.5cm}p{2.6cm}Y@{}}
+\toprule
+\textbf{Input} & \textbf{Signal} & \textbf{History} & \textbf{Coverage V / M (\%)} & \textbf{$\rho$ with drop V / M} & \textbf{Decision}\\
+\midrule
+\code{map_current} & MAP & 60 s & 100.0 / 100.0 & 0.31 / 0.24 & kept\\
+\code{map_mean_60} & MAP & 60 s & 100.0 / 100.0 & 0.32 / 0.25 & kept; candidate with MAP current, restored by the check\\
+\code{map_min_60} & MAP & 60 s & 100.0 / 100.0 & 0.27 / 0.19 & kept; candidate with MAP current, restored by the check\\
+\code{map_std_60} & MAP & 60 s & 100.0 / 100.0 & 0.33 / 0.35 & kept\\
+\code{map_slope_60} & MAP & 60 s & 100.0 / 100.0 & $-$0.04 / $-$0.06 & kept; candidate with ART slope 60 s, restored by the check\\
+\code{e_sdnn_l300} & ECG & 300 s & 99.8 / 85.2 & 0.23 / 0.24 & kept\\
+\code{a_map_slope_l60} & ART & 60 s & 100.0 / 100.0 & $-$0.06 / $-$0.06 & kept\\
+\code{a_dpdt_min_l60} & ART & 60 s & 100.0 / 100.0 & $-$0.22 / $-$0.19 & kept\\
+\code{a_map_sd_l300} & ART & 300 s & 98.6 / 83.1 & 0.35 / 0.41 & kept\\
+\code{a_map_sd_l60} & ART & 60 s & 100.0 / 100.0 & 0.30 / 0.32 & kept\\
+\code{a_pp_cv_l300} & ART & 300 s & 98.6 / 83.1 & 0.21 / 0.30 & kept\\
+\code{a_map_d60_300} & ART & 60, 300 s & 98.6 / 83.1 & 0.05 / 0.06 & kept\\
+\code{a_map_slope_l300} & ART & 300 s & 98.6 / 83.1 & 0.10 / 0.11 & kept\\
+\code{avail_ecg300} & flag & 300 s & 99.8 / 85.2 & n/a & kept; flag of \code{e_sdnn_l300}\\
+\code{avail_art300} & flag & 300 s & 98.6 / 83.1 & n/a & kept; one flag for the four five-minute ART values\\
+\bottomrule
+\end{tabularx}
+\end{table*}
 
 \subsection{Dataset Shift and the PPG Decision}
 The large feature set, despite selecting individually low-domain parameters, identifies the hospital with AUROC 0.991 on held-out training patients. The selected compact set has domain AUROC 0.761, close to 0.753 for the three-parameter addition and substantially below the large set. These values do not imply complete invariance: ECG variability and missing-history patterns still carry site information. Univariate domain screening alone is not sufficient because a combination of individually innocuous measurements can identify the acquisition system.
@@ -7515,6 +7947,31 @@ Figure~\ref{fig:shiftfeatures} expands the shift analysis into feature families 
 \label{fig:shiftfeatures}
 \end{figure*}
 
+\subsection{Sources of Bias and Their Mitigation}
+\label{sec:bias}
+The EDA identifies eight ways in which a model could appear better during development than at a new bedside. Table~\ref{tab:bias} links each to its evidence and to the design response, so that every source is either removed from the inputs or measured separately in the evaluation.
+
+\begin{table*}[!t]
+\caption{Sources of bias found in the exploratory analysis and the corresponding design responses.}
+\label{tab:bias}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}p{3.0cm}YY@{}}
+\toprule
+\textbf{Source of bias} & \textbf{Evidence from the EDA} & \textbf{Design response}\\
+\midrule
+Acquisition (site) bias & The large feature set identifies the hospital with AUROC 0.991; PPG amplitude is in device units (means about 590 and 27); ECG-to-PPG delay differs (0.44 versus 0.65~s) & Within-signal parameters, no cross-signal bands or raw units, per-window normalization, no hospital input, transfer protocols\\
+Selection bias from modality requirements & Requiring PPG removes 49.3\% of MOVER positive windows but 9.8\% in VitalDB & ECG+ART core cohort; PPG only as a matched ablation\\
+Class imbalance & Positive windows are 3.08\% of VitalDB and 5.74\% of MOVER windows & Natural-prevalence cross-entropy with a prior-bias start; AUPRC reported with AUROC\\
+Hospital imbalance & MOVER provides 405 of 3,490 patients and 5.5\% of core windows & Per-hospital metrics; reverse transfer reported with a small-sample warning\\
+Dependent samples & 38,251 positive windows come from about 7,581 episodes & Patient-level partitions and patient-cluster bootstrap intervals\\
+Missing-history bias & Five-minute ART history in 83.1\% of MOVER and 98.6\% of VitalDB training windows & Availability flags, history dropout, missing-history subgroup\\
+Difficulty (spectrum) bias & Many positives occur in the 65 to 75~mmHg gray zone; AUROC falls with lead time & Gray-zone and long-lead windows kept and reported separately\\
+Label bias & Outcomes derive from invasive pressure with variable future coverage & One label rule for both hospitals, coverage checks, masked burden targets\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
 \subsection{Optimizer and Learning-Rate Selection}
 \label{sec:optimizer}
 Training choices were based on development patients, not on the tabular test results. The approximately 2.85-million-parameter BSHI encoder served as the neural test bed. A 300-step learning-rate range test increased the rate exponentially while tracking smoothed loss \cite{refsmith}. AdamW minima occurred near 0.011, but instability appeared above approximately 0.06. Candidate AdamW peaks were therefore 0.00037, 0.0011, and 0.0037. SGD with Nesterov momentum was checked at 0.0018, 0.0053, and 0.018 \cite{refadamw,refsutskever}.
@@ -7568,24 +8025,6 @@ AdamW, $\beta_2=0.95$, one-cycle & 2 & 0.2489 & 0.8799 \\
 
 The final training configuration is AdamW, $\beta_2=0.95$, peak learning rate 0.0011, weight decay 0.01, batch size 128, one warm-up epoch, and cosine decay. Training uses at most 30 epochs, stopping on validation AUPRC with patience 5 and minimum improvement 0.0005. Gradient clipping at norm 1, bf16 mixed precision, and natural-prevalence sampling complete the configuration. Auxiliary loss weights remain fixed at 0.3, and the model comparisons use the same optimization budget.
 
-Figure~\ref{fig:lrrange} shows the measured loss traces used to establish the learning-rate bracket, complementing the validation sweep in Fig.~\ref{fig:opt}.
-
-\begin{figure*}[!tp]
-\centering
-\begin{tikzpicture}
-\begin{axis}[reportaxis,width=0.88\textwidth,height=5.5cm,title={Learning-rate range test},xmode=log,xmin=0.00001,xmax=3,ymin=0.35,ymax=1.7,xlabel={Learning rate},ylabel={Smoothed multi-task training loss},legend to name=rangerlegend,legend style={legend columns=3,draw=none,font=\small}]
-\addplot[color=vitalblue,thick,mark=none] coordinates {(0.00001,1.190179) (0.000011,1.164924) (0.000013,1.125012) (0.000014,1.059435) (0.000016,0.992816) (0.000018,0.928503) (0.000022,0.768844) (0.000025,0.702242) (0.000028,0.661799) (0.000036,0.563271) (0.00004,0.546332) (0.00005,0.534257) (0.000063,0.513162) (0.000071,0.512299) (0.00008,0.508267) (0.00009,0.505457) (0.000101,0.506801) (0.000113,0.510837) (0.000127,0.506115) (0.000143,0.506452) (0.00016,0.50219) (0.00018,0.48146) (0.000202,0.493505) (0.000226,0.481301) (0.000254,0.476077) (0.000285,0.469006) (0.00032,0.471259) (0.000403,0.489596) (0.000452,0.480516) (0.000508,0.467259) (0.00064,0.457974) (0.000718,0.465942) (0.000905,0.46968) (0.001016,0.47854) (0.00114,0.475439) (0.001279,0.464987) (0.001436,0.472505) (0.001612,0.474605) (0.001809,0.468666) (0.002031,0.456848) (0.00228,0.465979) (0.002559,0.462161) (0.002872,0.468034) (0.003224,0.463725) (0.003618,0.452808) (0.004062,0.448877) (0.004559,0.448813) (0.005117,0.442733) (0.005744,0.431796) (0.006447,0.437128) (0.007237,0.426741) (0.008123,0.43311) (0.009117,0.429179) (0.010234,0.423899) (0.011487,0.414068) (0.012893,0.42504) (0.014472,0.440569) (0.016244,0.438691) (0.018233,0.431509) (0.020466,0.436268) (0.022972,0.444375) (0.025785,0.447819) (0.028943,0.44453) (0.032487,0.44604) (0.036465,0.440511) (0.04093,0.452423) (0.045942,0.451109) (0.051567,0.469479) (0.057882,0.485439) (0.064969,0.492846) (0.072925,0.517407) (0.081855,0.528798) (0.091878,0.5698) (0.103128,0.602123) (0.115756,0.823932) (0.129931,1.65087)};
-\addplot[color=compactgreen,thick,mark=none] coordinates {(0.00001,1.190179) (0.000011,1.164926) (0.000013,1.125076) (0.000014,1.059798) (0.000016,0.993806) (0.000018,0.930608) (0.000022,0.773828) (0.000025,0.708002) (0.000028,0.667255) (0.000036,0.567592) (0.00004,0.54954) (0.00005,0.535858) (0.000063,0.513878) (0.000071,0.513055) (0.00008,0.508759) (0.00009,0.505737) (0.000101,0.507114) (0.000113,0.511158) (0.000127,0.506447) (0.000143,0.50658) (0.00016,0.502194) (0.00018,0.480865) (0.000202,0.492712) (0.000226,0.480549) (0.000254,0.475148) (0.000285,0.466735) (0.00032,0.472166) (0.000359,0.480533) (0.000403,0.487642) (0.000452,0.479186) (0.000508,0.464786) (0.00064,0.455706) (0.000718,0.465505) (0.000806,0.468017) (0.000905,0.472945) (0.001016,0.483034) (0.00114,0.480692) (0.001279,0.471056) (0.001436,0.479927) (0.001612,0.478625) (0.001809,0.471125) (0.002031,0.459503) (0.00228,0.469145) (0.002559,0.462383) (0.002872,0.466496) (0.003224,0.466649) (0.003618,0.456971) (0.004062,0.45333) (0.004559,0.451334) (0.005744,0.432155) (0.006447,0.440635) (0.007237,0.43053) (0.008123,0.434341) (0.009117,0.423308) (0.010234,0.424676) (0.011487,0.420662) (0.012893,0.436741) (0.014472,0.449056) (0.016244,0.443716) (0.018233,0.433301) (0.020466,0.431559) (0.022972,0.438879) (0.025785,0.442456) (0.028943,0.43482) (0.032487,0.438991) (0.04093,0.449396) (0.045942,0.444341) (0.051567,0.459086) (0.057882,0.434496) (0.064969,0.444752) (0.072925,0.696877) (0.081855,0.750335) (0.091878,0.886908) (0.103128,0.982449) (0.115756,0.991238) (0.129931,0.88676) (0.145841,0.799565) (0.163699,0.733401) (0.183744,0.704779) (0.206244,0.673392) (0.231499,0.738552) (0.259846,0.685392) (0.291664,0.62493) (0.327379,0.584929) (0.367466,0.550907) (0.412463,0.52833) (0.462969,0.529002) (0.51966,0.512583) (0.583292,0.512076) (0.654717,0.48817) (0.734887,0.495859) (0.824875,0.504799) (0.925881,0.524295) (1,0.521545)};
-\addplot[color=moverorange,thick,mark=none] coordinates {(0.0001,1.190179) (0.000111,1.182828) (0.000123,1.180815) (0.000136,1.169329) (0.000151,1.160709) (0.000168,1.1611) (0.000186,1.141586) (0.000206,1.128706) (0.000229,1.108236) (0.000254,1.097652) (0.000281,1.078159) (0.000312,1.048103) (0.000384,1.012222) (0.000425,0.986264) (0.000472,0.954404) (0.00058,0.882427) (0.000644,0.849368) (0.000714,0.809726) (0.000878,0.735277) (0.000973,0.69321) (0.001079,0.655728) (0.001197,0.622042) (0.001327,0.570237) (0.001472,0.56523) (0.001633,0.541532) (0.00181,0.52619) (0.002008,0.513423) (0.002227,0.512992) (0.002469,0.517201) (0.002738,0.524572) (0.003037,0.511706) (0.003368,0.494359) (0.003735,0.490936) (0.004141,0.483543) (0.004593,0.496161) (0.005648,0.495773) (0.006264,0.505336) (0.006946,0.502712) (0.007703,0.494179) (0.008543,0.498023) (0.009474,0.497367) (0.010506,0.493136) (0.011651,0.480347) (0.012921,0.490074) (0.014329,0.488344) (0.01589,0.493056) (0.017622,0.49243) (0.019542,0.480479) (0.021672,0.481824) (0.024033,0.473148) (0.026652,0.467231) (0.029556,0.45852) (0.032777,0.463747) (0.036349,0.449002) (0.04031,0.459585) (0.044703,0.448255) (0.049574,0.449947) (0.054977,0.440833) (0.060968,0.451552) (0.067611,0.46663) (0.074979,0.467883) (0.08315,0.460644) (0.092211,0.465785) (0.102259,0.473274) (0.113403,0.471327) (0.125761,0.47792) (0.139465,0.482392) (0.154663,0.479653) (0.171517,0.491795) (0.190208,0.498559) (0.210936,0.49663) (0.233922,0.470963) (0.259413,0.458871) (0.287682,0.490482) (0.319032,0.485697) (0.353798,0.493525) (0.435108,0.48093) (0.535105,0.512128) (0.593417,0.506928) (0.658083,0.515749) (0.729796,0.509948) (0.809324,0.511886) (0.897519,0.5257) (0.995324,0.510029) (1.103787,0.498896) (1.22407,0.490551) (1.357461,0.494913) (1.669434,0.510035) (1.851357,0.633623) (2.053105,0.990676) (2.125126,2.03706)};
-\legend{AdamW $\beta_2=0.999$,AdamW $\beta_2=0.95$,SGD Nesterov}
-\addplot[color=baselinegray,densely dotted,forget plot] coordinates {(0.0011,0.35)(0.0011,1.7)};
-\end{axis}
-\end{tikzpicture}
-\par\smallskip\pgfplotslegendfromname{rangerlegend}
-\caption{Measured learning-rate range traces. Each run increases learning rate exponentially while tracking smoothed multi-task loss. AdamW becomes unstable at high rates; the selected training peak, 0.0011, is marked vertically and is assessed through the validation sweep. Curves terminate at their recorded stopping points.}
-\label{fig:lrrange}
-\end{figure*}
-
 \subsection{Neural Input-Recipe Comparison}
 The seven six-epoch, seed-5052 trials in Fig.~\ref{fig:ablations} compare the available neural input recipes under a common optimizer. ART-only achieved AUROC 0.8833 and AUPRC 0.2620; ECG+ART achieved 0.8824 and 0.2588; and ECG+ART+PPG with SQI achieved 0.8802 and 0.2530. These results support ART as the mandatory pressure-bearing modality and PPG as an ablation rather than a cohort requirement. ECG is retained for beat alignment and the selected longer-horizon variability context.
 
@@ -7628,12 +8067,12 @@ All recipes in this comparison retain MAP-baseline context. The waveform-plane l
 \end{figure*}
 
 \subsection{Implications for the Study Design}
-The final design assigns complementary information to each branch. The 60-beat image describes waveform structure; one-minute parameters describe recent change; and five-minute parameters describe drift and instability. Within-signal morphology and SQI retain physiological shape and reliability without cross-signal delay shortcuts. The selected eight-feature context and AdamW configuration form the fixed specification for the BSHI experiments.
+The final design assigns complementary information to each branch. The 60-beat image describes waveform structure; one-minute parameters describe recent change; and five-minute parameters describe drift and instability. Within-signal morphology and SQI retain physiological shape and reliability without cross-signal delay shortcuts. The selected eight-feature context, with the five MAP-baseline values and two availability flags, and the AdamW configuration form the fixed specification for the BSHI experiments.
 
 \section{Training and Generalization}
 \label{sec:generalization}
 \subsection{VitalDB-to-MOVER Transfer}
-The source-only experiment fits network weights, feature imputation, scaling, and alarm thresholds using VitalDB training and validation patients only. The selected model is then evaluated on MOVER without updating weights or using target-site calibration. This measures transfer of the learned predictor under changed monitors and intermittent capture. A separate, explicitly labeled adapted analysis may recalibrate on a MOVER development subset, but it must not be mixed with the unadapted result.
+The source-only experiment fits network weights, feature imputation, scaling, and alarm thresholds using VitalDB training and validation patients only. The selected model is then evaluated on MOVER without updating weights or using target-site calibration. This measures transfer of the learned predictor under changed monitors and intermittent capture. A separate, explicitly labeled adapted analysis may recalibrate on a MOVER development subset, but it must not be mixed with the unadapted result. The reverse protocol, MOVER to VitalDB, applies the same rules with the hospitals exchanged; with 263 MOVER training patients and 793 positive training windows, it measures how far a small source hospital generalizes.
 
 Feature selection uses development data from both hospitals, while the source-only transfer fit uses VitalDB patients alone. This distinction separates the information used to design the representation from the data used to estimate network weights. Reported baseline test evaluations retain their original model and split definitions. Independent assessment uses a locked evaluation cohort; nested patient-level comparisons repeat data-dependent selection within the outer training folds.
 
@@ -7652,25 +8091,24 @@ The selected configuration and principal context ablations use at least three se
 \section{Big Data Component}
 The harmonized cohorts contain approximately 14,800 waveform-hours, 52.7 million beats, and 1.16 million labeled windows; the three MOVER waveform archives occupy approximately 307~GB compressed. Scalable handling is consequently part of the engineering evaluation, not an additional clinical claim.
 
-Selected tracks are processed in case/shard batches and stored in partitioned Parquet. A compact training store avoids reopening a different case file for every shuffled window; on the desktop it increased training throughput from approximately 60 to 150 windows/s on the on-demand path to approximately 2,200 windows/s. The selected parameter sidecar will join by window ID, preserving labels and splits without rebuilding waveform tensors. Partition hashes, feature schemas, normalization statistics, and run metadata will be versioned together.
+Selected tracks are processed in case/shard batches and stored in partitioned Parquet. A compact training store avoids reopening a different case file for every shuffled window; on the desktop it increased training throughput from approximately 60 to 150 windows/s on the on-demand path to approximately 2,200 windows/s. The final context is a sidecar table indexed by window ID and standardized at load time with the statistics of the chosen protocol, so it joins the store without rebuilding waveform tensors. A 5.6~GB supplement adds the stored core windows that have no PPG. Partition hashes, feature schemas, normalization statistics, and run metadata are versioned with every checkpoint.
 
 PySpark supports parallel cohort assembly. Spark Structured Streaming replays time-ordered data, constructs rolling windows, and records predictions and latency. Benchmarks compare serial Python and Spark at increasing cohort fractions using wall-clock time, waveform-hours/s, windows/s, storage, and memory. Streaming reports p50/p95/p99 latency, backlog, throughput, and maximum sustainable replay speed. Local Spark measures multicore processing; the multi-worker configuration measures the additional scaling benefit.
 
 \section{Contributions and Scope}
-The project integrates a reproducible two-site cohort, a compact single-signal context specification, a quality-aware BSHI encoder, and direct forecasting of event risk and hypotension burden. Parameter selection is supported by matched pooled and transfer comparisons, while the optimization configuration is supported by a structured learning-rate and optimizer search. A versioned Parquet/Spark pipeline connects offline modeling to continuous replay and systems evaluation.
+The project integrates a reproducible two-site cohort, a compact single-signal context specification, a quality-aware BSHI encoder, and direct forecasting of event risk and hypotension burden. Parameter selection is supported by matched pooled and transfer comparisons, while the optimization configuration is supported by a structured learning-rate and optimizer search. A versioned Parquet/Spark pipeline connects offline modeling to continuous replay and systems evaluation. The final network, its three training protocols, guarded evaluation, and model export are implemented and verified on synthetic data and short training runs.
 
 The primary scope is a five-minute horizon, ECG+ART input, eight engineered additions, and five MAP-baseline values. PPG is optional; EEG/BIS, ETCO$_2$, ten-minute prediction, and larger distributed experiments remain extensions. This is retrospective algorithm and systems research, not a clinical decision-support device.
 
-\balance
 \section{Risks and Mitigation}
 The main risks are imperfect beat detection, intermittent long history, dominance of current MAP, zero-heavy burden targets, and hospital-specific shortcuts. The proposed controls are explicit masks, training-only preprocessing, a mandatory MAP comparator, two-part AUT65 regression, and matched patient-level comparisons. The selected scalar bundle is not universally complete in MOVER; short-history fallback and availability-flag ablations are required.
 
 The main evaluation limitations are the invasive pressure-derived label, MOVER's smaller patient count, and differences in waveform capture. These are addressed by retaining MAP and ART-only comparators, reporting patient-cluster intervals, and separating complete-history and missing-history windows. Development-search intervals are interpreted jointly with AUPRC and hospital identifiability rather than as evidence from independent clinical trials. This keeps the conclusions tied to the discrimination, coverage, and transfer behavior actually measured.
 
 \section{Conclusion}
-The study selects ECG and ART waveforms, within-signal morphology and SQI, and eight independently extracted physiological parameters alongside a five-variable MAP baseline. In the gradient-boosting comparison, the selected context achieves validation AUROC 0.8817 pooled and 0.8058 for VitalDB-to-MOVER transfer, with substantially less hospital identifiability than the larger feature pool. AdamW with $\beta_2=0.95$, peak rate 0.0011, batch 128, and cosine decay provides the selected optimization configuration. The neural input comparison further supports retaining PPG as a matched ablation.
+The study selects ECG and ART waveforms, within-signal morphology and SQI, and eight independently extracted physiological parameters alongside a five-variable MAP baseline and two availability indicators, a 15-input context confirmed by correlation and non-inferiority analysis. In the gradient-boosting comparison, the selected context achieves validation AUROC 0.8817 pooled and 0.8058 for VitalDB-to-MOVER transfer, with substantially less hospital identifiability than the larger feature pool. AdamW with $\beta_2=0.95$, peak rate 0.0011, batch 128, and cosine decay provides the selected optimization configuration. The neural input comparison further supports retaining PPG as a matched ablation. The EDA also documents data validation, bias between the hospitals, and mutually exclusive patient-level partitions, all fixed before any network result is examined.
 
-The resulting methodology combines beat-synchronous waveform encoding, multiscale physiological context, and reliability-aware fusion for event and burden forecasting. Source-only transfer evaluates robustness across acquisition systems, while pooled patient-independent learning evaluates performance across the combined population. Together with strong MAP comparators and measured streaming performance, these protocols define a coherent clinical-prediction and software-engineering study.
+The implemented network combines beat-synchronous waveform encoding, a multiscale physiological context encoder, reliability-aware fusion, and three task heads trained with a weighted sum of binary cross-entropy and Huber losses. Source-only transfer in both directions evaluates robustness across acquisition systems, while pooled patient-independent learning evaluates performance across the combined population. Together with strong MAP comparators and measured streaming performance, these protocols define a coherent clinical-prediction and software-engineering study.
 
 \FloatBarrier
 \begin{thebibliography}{99}
@@ -7699,7 +8137,8 @@ The resulting methodology combines beat-synchronous waveform encoding, multiscal
 \bibitem{ref40} X. Li, S. Xu, F. Habib, A. Gupta, and H. Huang, ``Beyond 1D: Vision Transformers and Multichannel Signal Images for PPG-to-ECG Reconstruction,'' arXiv:2505.21767, 2025. doi: 10.48550/arXiv.2505.21767.
 \bibitem{ref41} J. Yan, Z. Wang, R. Guo, H. Yan, Y. Wang, and W. Qiu, ``Blood pressure prediction based on multi-sensor information fusion of electrocardiogram, photoplethysmography, and pressure pulse waveform,'' \emph{Measurement}, vol. 240, art. 115446, 2025. doi: 10.1016/j.measurement.2024.115446.
 \bibitem{refmover} M. Samad, M. Angel, J. Rinehart, Y. Kanomata, P. Baldi, and M. Cannesson, ``Medical Informatics Operating Room Vitals and Events Repository (MOVER): a public-access operating room database,'' \emph{JAMIA Open}, vol. 6, no. 4, art. ooad084, 2023. doi: 10.1093/jamiaopen/ooad084.
-\bibitem{refadamw} I. Loshchilov and F. Hutter, ``Decoupled weight decay regularization,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2019.
+\bibitem{refalrantisi} K. M. M. Alrantisi, ``Predicting intraoperative hypotension using machine learning: a comprehensive analysis of the MOVER dataset,'' Preprints.org, preprint, Mar. 2026. doi: 10.20944/preprints202603.1373.v1.
+\bibitem{refoyarzun} R. Oyarzun and P. Hern\'andez, ``The dynamics of arterial pressure itself predict intraoperative hypotension beyond its current value: an interpretable additive model validated in 3,069 external patients under a selection-bias-resistant protocol,'' medRxiv, preprint, 2026. doi: 10.64898/2026.08.26.26361468.\bibitem{refadamw} I. Loshchilov and F. Hutter, ``Decoupled weight decay regularization,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2019.
 \bibitem{refsmith} L. N. Smith, ``Cyclical learning rates for training neural networks,'' in \emph{Proc. IEEE Winter Conf. Applications of Computer Vision (WACV)}, 2017, pp. 464\textendash{}472.
 \bibitem{refsutskever} I. Sutskever, J. Martens, G. Dahl, and G. Hinton, ``On the importance of initialization and momentum in deep learning,'' in \emph{Proc. Int. Conf. Machine Learning (ICML)}, 2013, pp. 1139\textendash{}1147.
 \end{thebibliography}

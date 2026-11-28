@@ -71,6 +71,17 @@ report/*.xdv
 !/results/bshi_input_eda/training_risk_by_map_and_feature.csv
 !/results/bshi_input_eda/validation_comparisons.csv
 !/results/bshi_input_eda/validation_subgroups.csv
+!/results/bshi_input_eda/final_context_decision.json
+!/results/bshi_input_eda/table_context_availability.csv
+!/results/bshi_input_eda/table_context_correlation_mover.csv
+!/results/bshi_input_eda/table_context_correlation_pooled.csv
+!/results/bshi_input_eda/table_context_correlation_vitaldb.csv
+!/results/bshi_input_eda/table_context_flag_agreement.csv
+!/results/bshi_input_eda/table_context_pruning_check.csv
+!/results/bshi_input_eda/table_context_target_corr.csv
+!/results/final_network/
+!/results/final_network/benchmark.json
+!/results/final_network/layer_table.csv
 !/results/eda/
 !/results/eda/curve_calibration.csv
 !/results/eda/curve_gap_run_hist.csv

@@ -15,6 +15,10 @@ The compact set has hospital-identification AUROC 0.761, versus 0.991 for the la
 
 Evidence: `results/bshi_input_eda/` and the original single-signal screen in `results/independence/`.
 
+## Final inputs
+
+A Spearman correlation analysis on training windows found the 60-second MAP mean and minimum nearly interchangeable with current MAP (|rho| of 0.95 to 0.98 in both hospitals), and the 60-second MAP slope close to the ART slope. Removing them failed the non-inferiority check: pooled validation AUROC fell by 0.0021 when all three were removed, and the smaller removals lowered transfer AUROC or raised hospital identifiability. All 13 values are kept. The eight availability flags reduce to two, because the one-minute values are almost always present and the four five-minute ART values share one missingness mask. The network therefore receives 15 context inputs. Evidence: `results/bshi_input_eda/table_context_*.csv` and `final_context_decision.json`.
+
 ## Optimizer and neural experiments
 
 AdamW was selected with beta2 0.95, learning rate 0.0011, weight decay 0.01, batch size 128, and cosine decay. Its two-seed mean validation AUPRC was 0.2540. Evidence: `results/train/sweep_trials.csv` and `lr_range.json`.
@@ -29,6 +33,6 @@ AdamW was selected with beta2 0.95, learning rate 0.0011, weight decay 0.01, bat
 | ECG, ART, PPG, and SQI | 0.8802 | 0.2530 |
 | ECG, ART, and SQI | 0.8824 | 0.2588 |
 
-These neural runs retain MAP context and use the implemented 25-value context. **They do not use the newly selected eight additions.** Integrating and training the selected 21-value context is the next stage.
+These runs used the trial network and the 25-value context. The final network uses the 15-input context and adds a deeper context encoder, two shared layers, and hidden-layer heads: 2,957,463 parameters, training at about 2,500 windows/s with batch 128 on an RTX 3080 Ti (`results/final_network/`). It is verified on synthetic data and short smoke runs; its trained results come from `train_bshi.ipynb`.
 
 See [report/main.tex](../report/main.tex) for cohort counts, methods, uncertainty intervals, figures, and interpretation.

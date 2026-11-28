@@ -1,14 +1,34 @@
 {
-  "stage": "Stage 2 selected training design",
-  "integration_status": "Selected by EDA; not yet integrated into or trained with the submitted BSHI network.",
-  "baseline": [
+  "stage": "Final training inputs",
+  "version": 2,
+  "integration_status": "Integrated into the BSHI network as context v2 with the ea_ind image recipe; training runs are performed from notebooks/train_bshi.ipynb.",
+  "image": {
+    "tensor_shape": [
+      7,
+      60,
+      200
+    ],
+    "recipe": "ea_ind",
+    "groups_on": [
+      "ecg",
+      "art",
+      "map",
+      "rr_sec",
+      "pp",
+      "dpdt_max",
+      "sys_time",
+      "art_area",
+      "sqi_ecg",
+      "sqi_art"
+    ],
+    "ablation_recipe": "eap_ind"
+  },
+  "context_values": [
     "map_current",
     "map_mean_60",
     "map_min_60",
     "map_std_60",
-    "map_slope_60"
-  ],
-  "engineered": [
+    "map_slope_60",
     "e_sdnn_l300",
     "a_map_slope_l60",
     "a_dpdt_min_l60",
@@ -18,8 +38,43 @@
     "a_map_d60_300",
     "a_map_slope_l300"
   ],
-  "availability_flags": 8,
-  "planned_context_values": 21,
+  "availability_flags": {
+    "avail_ecg300": [
+      "e_sdnn_l300"
+    ],
+    "avail_art300": [
+      "a_map_sd_l300",
+      "a_pp_cv_l300",
+      "a_map_d60_300",
+      "a_map_slope_l300"
+    ]
+  },
+  "context_names": [
+    "map_current",
+    "map_mean_60",
+    "map_min_60",
+    "map_std_60",
+    "map_slope_60",
+    "e_sdnn_l300",
+    "a_map_slope_l60",
+    "a_dpdt_min_l60",
+    "a_map_sd_l300",
+    "a_map_sd_l60",
+    "a_pp_cv_l300",
+    "a_map_d60_300",
+    "a_map_slope_l300",
+    "avail_ecg300",
+    "avail_art300"
+  ],
+  "n_context": 15,
+  "long_history_values": [
+    "e_sdnn_l300",
+    "a_map_sd_l300",
+    "a_pp_cv_l300",
+    "a_map_d60_300",
+    "a_map_slope_l300"
+  ],
+  "dropped_values": [],
   "primary_waveforms": [
     "ECG",
     "ART"
@@ -34,6 +89,39 @@
     "schedule": "cosine",
     "warmup_epochs": 1
   },
-  "recorded_neural_trials": "results/train/trials_20261009_111433.csv",
-  "parameter_selection_evidence": "results/bshi_input_eda/validation_comparisons.csv"
+  "evidence": {
+    "correlation": "results/bshi_input_eda/table_context_correlation_pooled.csv",
+    "decision": "results/bshi_input_eda/final_context_decision.json",
+    "pruning_check": "results/bshi_input_eda/table_context_pruning_check.csv"
+  },
+  "v1_selected": {
+    "stage": "Stage 2 selected training design",
+    "integration_status": "Selected by EDA; not yet integrated into or trained with the submitted BSHI network.",
+    "baseline": [
+      "map_current",
+      "map_mean_60",
+      "map_min_60",
+      "map_std_60",
+      "map_slope_60"
+    ],
+    "engineered": [
+      "e_sdnn_l300",
+      "a_map_slope_l60",
+      "a_dpdt_min_l60",
+      "a_map_sd_l300",
+      "a_map_sd_l60",
+      "a_pp_cv_l300",
+      "a_map_d60_300",
+      "a_map_slope_l300"
+    ],
+    "availability_flags": 8,
+    "planned_context_values": 21,
+    "primary_waveforms": [
+      "ECG",
+      "ART"
+    ],
+    "optional_waveform_ablation": "PPG",
+    "recorded_neural_trials": "results/train/trials_20261009_111433.csv",
+    "parameter_selection_evidence": "results/bshi_input_eda/validation_comparisons.csv"
+  }
 }

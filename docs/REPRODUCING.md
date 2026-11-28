@@ -35,10 +35,41 @@ Follow [DATA_ACCESS.md](DATA_ACCESS.md), start Jupyter, and select the project `
 | 5 | `beats_extraction.ipynb` | Extract beats, morphology, and quality. |
 | 6 | `bshi_build.ipynb` | Build the image inputs and check their values. |
 | 7 | `eda_report.ipynb`, `independence_study.ipynb` | Reproduce cohort and single-signal analyses. |
-| 8 | `train_bshi.ipynb` | Run the implemented BSHI input recipes. |
+| 8 | `train_bshi.ipynb` | Train, evaluate, and save the final network under one of three protocols. |
 | 9 | `spark_cluster.ipynb` | Run optional processing/replay benchmarks. |
 
-Bulk download/processing flags are disabled by default in `configs/hemodynamics.json`. Review disk space and pilot results before enabling them. For one GPU, set the training notebook's `MODE` to `single_gpu`. Its existing recipes do not yet use the new eight-feature context.
+Bulk download/processing flags are disabled by default in `configs/hemodynamics.json`. Review disk space and pilot results before enabling them.
+
+## Training the final network
+
+Build the final context once, then use the training notebook:
+
+```powershell
+.\.venv\Scripts\python.exe -m hemodynamics.bshi_context --root "$PWD"
+```
+
+The notebook's Settings cell is the only cell to edit:
+
+| Setting | Options |
+|---|---|
+| `PROTOCOL` | `pooled`, `vitaldb_to_mover`, `mover_to_vitaldb` |
+| `INPUT_RECIPE` | `ea_ind` (final, ECG + ART), `eap_ind` (PPG ablation, needs `WINDOWS = 'full'`), `map_only` |
+| `CONTEXT` | `v2` (15 inputs), `legacy25` (context of the recorded trials) |
+| `WINDOWS` | `core` (all ECG + ART windows), `full` (windows with PPG) |
+| `TASKS` | `multitask`, `event_only` (classification-only ablation) |
+| `EPOCHS`, `SEED`, `HISTORY_DROPOUT` | upper epoch limit, random seed, share of training windows without five-minute history |
+| `RESUME`, `RUN_NAME` | continue a paused run, or name a run |
+| `BUILD_STORE` | build the 5.6 GB core-window supplement once |
+| `SMOKE` | two short epochs on the sweep subset, never touching test windows |
+| `RUN_TEST`, `ALLOW_REPEAT_TEST` | the single guarded test evaluation |
+
+Training writes `models/<run>/last.pt` after every epoch, so an interrupt loses at most the current epoch. Live progress is in `models/<run>/live/progress.html`.
+
+The context correlation analysis that chose the final inputs uses training and validation windows only:
+
+```powershell
+.\.venv\Scripts\python.exe -m hemodynamics.context_correlation --root "$PWD"
+```
 
 The multiscale feature comparison can be run after the native feature store exists:
 

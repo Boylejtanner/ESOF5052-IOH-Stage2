@@ -150,12 +150,14 @@ def build_store(root, frames, out_dir, shard_windows=20000, workers=12, max_gb=N
 
 
 class Store:
-    """Reader of one split of a store: memory-mapped shards, ``meta`` frame, batch iterator (CPU tensors; the GPU decodes planes 3-6)."""
+    """Reader of one split of a store: memory-mapped shards, ``meta`` frame, batch iterator (CPU tensors; the GPU decodes planes 3-6). ``path`` may be a list of store roots read
+    as one store (the full store plus the core-only supplement)."""
 
     def __init__(self, path, split, shards=None):
         import torch  # noqa: F401  (imported lazily: the module is also used for building without torch)
-        self.path, self.split = Path(path), split
-        dirs = sorted((self.path / split).glob("shard_*"))
+        paths = [Path(p) for p in (path if isinstance(path, (list, tuple)) else [path])]
+        self.path, self.split = paths[0], split
+        dirs = [d for p in paths for d in sorted((p / split).glob("shard_*"))]
         self.dirs = [d for i, d in enumerate(dirs) if shards is None or i in shards]
         self.mm = [{k: np.load(d / f"{fname}.npy", mmap_mode="r") for k, (fname, _, _) in ARRAYS.items()} for d in self.dirs]
         self.sc = [{k: np.load(d / f"{k}.npy") for k in SCALARS} for d in self.dirs]
@@ -265,3 +267,37 @@ def build_experiment_store(root, train_on="pooled", stride=2, workers=12, max_gb
     if progress:
         progress("windows to store: " + ", ".join(f"{k} {len(v):,}" for k, v in frames.items()))
     return build_store(root, frames, out, workers=workers, max_gb=max_gb, progress=progress)
+
+
+# the primary ECG + ART cohort: the full store holds only windows with PPG, the supplement adds the core windows without it
+CORE_EXTRA = "store_core_extra_v1"
+
+
+def cohort_paths(root, cohort="core"):
+    """Store roots of a cohort: 'full' = the pooled store (PPG available); 'core' = the pooled store plus the core-only supplement (ECG + ART, PPG optional)."""
+    if cohort not in ("core", "full"):
+        raise ValueError(f"WINDOWS must be 'core' or 'full', not {cohort!r}")
+    base = store_path(root, "pooled")
+    return [base] if cohort == "full" else [base, Path(root) / "data" / "derived" / "bshi" / CORE_EXTRA]
+
+
+def build_core_extra(root, stride=2, workers=12, reserve_gb=None, progress=print):
+    """Build the supplement of core windows that the pooled store lacks, with the pooled split and stride rules. Prints the size estimate first and refuses when writing it would
+    leave less free disk than the configured reserve. An existing, complete supplement is returned as it is."""
+    import shutil
+    from . import bshi_data as D
+    root = Path(root)
+    out = root / "data" / "derived" / "bshi" / CORE_EXTRA
+    if (out / "MANIFEST.sha256").exists():
+        return json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    idx = D.protocol_frame(root, "ea_core")
+    frames = experiment_frames(idx[~idx.in_full], "pooled", stride, with_test=True)
+    base = json.loads((store_path(root, "pooled") / "summary.json").read_text(encoding="utf-8"))
+    n = sum(len(f) for f in frames.values())
+    est_gb = n * base["gb"] / base["windows"]
+    reserve = float(reserve_gb if reserve_gb is not None else json.loads((root / "configs" / "hemodynamics.json").read_text(encoding="utf-8"))["min_free_space_gb"])
+    free_gb = shutil.disk_usage(root).free / 1e9
+    progress(f"core supplement: {n:,} windows ({', '.join(f'{k} {len(v):,}' for k, v in frames.items())}), about {est_gb:.1f} GB; free {free_gb:.0f} GB, reserve {reserve:.0f} GB")
+    if free_gb - est_gb < reserve:
+        raise RuntimeError(f"building the supplement would leave {free_gb - est_gb:.0f} GB free, below the {reserve:.0f} GB reserve; free disk space first")
+    return build_store(root, frames, out, workers=workers, max_gb=1.5 * est_gb + 1.0, progress=progress)

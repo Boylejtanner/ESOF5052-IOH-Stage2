@@ -59,6 +59,12 @@ class TrainConfig:
     deterministic: bool = False
     windows: str = "eap_full"
     max_steps_per_epoch: int | None = None
+    # Final-network runs (empty protocol = the recorded trial path): training protocol, cohort, context version, task set and history dropout.
+    protocol: str = ""
+    cohort: str = "core"
+    context: str = "legacy25"
+    tasks: str = "multitask"
+    history_dropout: float = 0.0
 
     @classmethod
     def from_dict(cls, d=None, **over):
@@ -67,6 +73,14 @@ class TrainConfig:
 
     def to_dict(self):
         return asdict(self)
+
+    def task_weights(self):
+        """Loss weights of the task set: 'multitask' uses ``loss_weights``; 'event_only' switches the auxiliary losses off (the classification-only ablation)."""
+        if self.tasks == "event_only":
+            return {"event": 1.0, "delta_map": 0.0, "aut65": 0.0}
+        if self.tasks != "multitask":
+            raise ValueError(f"TASKS must be 'multitask' or 'event_only', not {self.tasks!r}")
+        return self.loss_weights
 
 
 def set_seed(seed, deterministic=False):
@@ -187,7 +201,7 @@ def predict(model, pre, loader, cfg, device, weights=None, max_batches=None, on_
     """Predictions of every window of ``loader`` (a DataFrame: window_id, y, logit, delta_pred/true, aut_pred/true, masks, dataset_code, w) and the mean validation loss. ``on_batch(i)`` is a progress hook."""
     model.eval()
     dev = torch.device(device)
-    cols, loss_sum, n = {k: [] for k in ("window_id", "y", "logit", "delta_pred", "delta_true", "m_delta", "aut_pred", "aut_true", "m_aut", "dataset_code", "w")}, 0.0, 0
+    cols, loss_sum, n = {k: [] for k in ("window_id", "y", "logit", "delta_pred", "delta_true", "m_delta", "aut_pred", "aut_true", "m_aut", "dataset_code", "w", "tte", "gray")}, 0.0, 0
     # Process the selected records in order and retain their individual results.
     for i, batch in enumerate(loader):
         if max_batches and i >= max_batches:
@@ -198,7 +212,7 @@ def predict(model, pre, loader, cfg, device, weights=None, max_batches=None, on_
         with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=cfg.amp == "bf16"):
             out = model(b["x"], b["context"], b["beat_mask"])
         out = {k: v.float() for k, v in out.items()}
-        total, _ = multitask_loss(out, b, weights or cfg.loss_weights, cfg.pos_weight)
+        total, _ = multitask_loss(out, b, weights or cfg.task_weights(), cfg.pos_weight)
         loss_sum += float(total) * len(b["y_event"])
         n += len(b["y_event"])
         aut_true = torch.expm1(b["aut_mag"] * pre.aut_std + pre.aut_mean) * b["aut_pos"]
@@ -207,6 +221,9 @@ def predict(model, pre, loader, cfg, device, weights=None, max_batches=None, on_
             cols[k].append(v.detach().cpu().numpy())
         cols["dataset_code"].append(b["dataset_code"].cpu().numpy() if b["dataset_code"] is not None else np.zeros(len(b["y_event"]), dtype=np.int8))
         cols["w"].append(b["w"].cpu().numpy() if b["w"] is not None else np.ones(len(b["y_event"]), dtype=np.float32))
+        # Lead time and gray-zone flag ride along when the batch carries them (compact-store batches do), for the lead-time and gray-zone metrics.
+        for k, src in (("tte", "time_to_event_sec"), ("gray", "gray_zone")):
+            cols[k].append(np.asarray(batch[src], dtype=np.float32) if src in batch else np.full(len(b["y_event"]), np.nan, dtype=np.float32))
     df = pd.DataFrame({k: np.concatenate(v) for k, v in cols.items()})
     df.attrs["loss"] = loss_sum / max(1, n)
     return df
@@ -229,15 +246,20 @@ def metrics_from_predictions(df, shift=None):
         out["auprc"] = float(average_precision_score(y, p, sample_weight=w))
         slope, intercept = L._calibration(y, p)
         out.update(cal_slope=slope, cal_intercept=intercept)
+        out["sens_at_90spec"] = float((p[y] >= np.quantile(p[~y], 0.90)).mean())
     else:
-        out.update(auroc=float("nan"), auprc=float("nan"), cal_slope=float("nan"), cal_intercept=float("nan"))
+        out.update(auroc=float("nan"), auprc=float("nan"), cal_slope=float("nan"), cal_intercept=float("nan"), sens_at_90spec=float("nan"))
     out["brier"] = float(np.average((p - y) ** 2, weights=w))
     md, ma = df.m_delta.to_numpy(bool), df.m_aut.to_numpy(bool)
     if md.any():
-        out["mae_delta_mmhg"] = float(np.average(np.abs(df.delta_pred[md] - df.delta_true[md]), weights=w[md]))
+        err = df.delta_pred[md] - df.delta_true[md]
+        out["mae_delta_mmhg"] = float(np.average(np.abs(err), weights=w[md]))
+        out["rmse_delta_mmhg"] = float(np.sqrt(np.average(err ** 2, weights=w[md])))
         out["mae_delta_ref"] = float(np.average(np.abs(df.delta_true[md] - np.median(df.delta_true[md])), weights=w[md]))
     if ma.any():
-        out["mae_aut65"] = float(np.average(np.abs(df.aut_pred[ma] - df.aut_true[ma]), weights=w[ma]))
+        err = df.aut_pred[ma] - df.aut_true[ma]
+        out["mae_aut65"] = float(np.average(np.abs(err), weights=w[ma]))
+        out["rmse_aut65"] = float(np.sqrt(np.average(err ** 2, weights=w[ma])))
         out["mae_aut65_ref"] = float(np.average(np.abs(df.aut_true[ma] - np.median(df.aut_true[ma])), weights=w[ma]))
     return out
 
@@ -272,6 +294,7 @@ class Trainer:
             self.steps_per_epoch = min(self.steps_per_epoch, cfg.max_steps_per_epoch)
         self.step, self.epoch0, self.history, self.best_state = 0, 0, [], None
         self.progress = None                                          # a bshi_progress.Progress; set by the caller (bshi_run.build_trainer does)
+        self.preprocess = {}                                          # context and target statistics, saved with every checkpoint so a model can be scored on its own
 
     # -- checkpoints
     def _rng(self):
@@ -280,7 +303,8 @@ class Trainer:
     def save_checkpoint(self, name="last.pt"):
         # Retain optimizer and random-generator state as well as the model weights.
         state = {"model": self.model.state_dict(), "opt": self.opt.state_dict(), "ema": None if self.ema is None else self.ema.shadow, "epoch": self.epoch0, "step": self.step,
-                 "stopper": self.stopper.state(), "best_state": self.best_state, "history": self.history, "cfg": self.cfg.to_dict(), "model_cfg": self.model_cfg.to_dict(), "rng": self._rng()}
+                 "stopper": self.stopper.state(), "best_state": self.best_state, "history": self.history, "cfg": self.cfg.to_dict(), "model_cfg": self.model_cfg.to_dict(), "rng": self._rng(),
+                 "preprocess": self.preprocess}
         tmp = self.out_dir / (name + ".tmp")
         torch.save(state, tmp)
         tmp.replace(self.out_dir / name)
@@ -316,32 +340,41 @@ class Trainer:
         if prog is not None:
             prog.begin_epoch(epoch)
         # Process the selected records in order and retain their individual results.
-        for i, batch in enumerate(it):
-            if i >= self.steps_per_epoch:
-                break
-            lr = lr_at(cfg, self.step, total, self.steps_per_epoch)
-            for g in self.opt.param_groups:
-                g["lr"] = lr
-            b = self.pre(batch)
-            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=cfg.amp == "bf16"):
-                out = self.model(b["x"], b["context"], b["beat_mask"])
-            out = {k: v.float() for k, v in out.items()}
-            loss, parts = multitask_loss(out, b, cfg.loss_weights, cfg.pos_weight)
-            # Backpropagate the combined loss and limit large gradient updates before stepping.
-            loss.backward()
-            gnorm += torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.grad_clip if cfg.grad_clip > 0 else float("inf"))
-            self.opt.step()
-            self.opt.zero_grad(set_to_none=True)
-            if self.ema is not None:
-                self.ema.update(self.model)
-            sums["total"] += loss.detach()
-            for k, v in parts.items():
-                sums[k] += v
-            n_win += len(b["y_event"])
-            steps += 1
-            self.step += 1
-            if prog is not None and prog.due():
-                prog.update(steps, n_win, {k: float(v) / steps for k, v in sums.items()}, lr)
+        try:
+            for i, batch in enumerate(it):
+                if i >= self.steps_per_epoch:
+                    break
+                lr = lr_at(cfg, self.step, total, self.steps_per_epoch)
+                for g in self.opt.param_groups:
+                    g["lr"] = lr
+                b = self.pre(batch, train=True)
+                with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=cfg.amp == "bf16"):
+                    out = self.model(b["x"], b["context"], b["beat_mask"])
+                out = {k: v.float() for k, v in out.items()}
+                loss, parts = multitask_loss(out, b, cfg.task_weights(), cfg.pos_weight)
+                # A finiteness check on the first step and every 500 steps catches divergence early without a GPU sync on every step.
+                if steps % 500 == 0 and not bool(torch.isfinite(loss)):
+                    raise FloatingPointError(f"non-finite loss at epoch {epoch}, step {self.step} (event {float(parts['event']):.4g}, delta MAP {float(parts['delta_map']):.4g}, "
+                                             f"AUT65 {float(parts['aut_pos']):.4g} / {float(parts['aut_mag']):.4g}); check the inputs or lower the learning rate")
+                # Backpropagate the combined loss and limit large gradient updates before stepping.
+                loss.backward()
+                gnorm += torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.grad_clip if cfg.grad_clip > 0 else float("inf"))
+                self.opt.step()
+                self.opt.zero_grad(set_to_none=True)
+                if self.ema is not None:
+                    self.ema.update(self.model)
+                sums["total"] += loss.detach()
+                for k, v in parts.items():
+                    sums[k] += v
+                n_win += len(b["y_event"])
+                steps += 1
+                self.step += 1
+                if prog is not None and prog.due():
+                    prog.update(steps, n_win, {k: float(v) / steps for k, v in sums.items()}, lr)
+        finally:
+            # Stop the background reader thread even when the epoch is interrupted.
+            if hasattr(it, "close"):
+                it.close()
         if self.device.type == "cuda":
             torch.cuda.synchronize()
         secs = time.perf_counter() - t0
@@ -372,37 +405,49 @@ class Trainer:
         if resume and (self.out_dir / "last.pt").exists():
             self.load_checkpoint()
             self.log(f"resumed from epoch {self.epoch0}")
-        stopped, t_all = False, time.perf_counter()
+        elif not (self.out_dir / "last.pt").exists():
+            self.save_checkpoint()                                    # the initial state, so a pause inside the first epoch can resume too
+        stopped, paused, t_all = False, False, time.perf_counter()
         prog = self.progress
         if prog is not None:
             prog.start_run(cfg.epochs, self.steps_per_epoch, cfg.batch_size, self.epoch0, {"optimizer": cfg.optimizer, "lr": cfg.lr, "batch_size": cfg.batch_size, "variant": cfg.variant})
         # Repeat training and validation for each epoch until the stopping rule is met.
-        for epoch in range(self.epoch0, min(cfg.epochs, until_epoch or cfg.epochs)):
-            row = {"epoch": epoch, **self._train_epoch(epoch)}
-            val = self.validate()
-            row.update({"val_" + k: v for k, v in val.items()})
-            # Choose checkpoints using validation AUPRC, not training loss or test outcomes.
-            improved, stop = self.stopper.update(val.get("auprc", float("nan")), epoch)
-            if improved:
-                state = self.model.state_dict() if self.ema is None else {**self.model.state_dict(), **self.ema.shadow}
-                self.best_state = {k: v.detach().cpu().clone() for k, v in state.items()}
-                torch.save({"model": self.best_state, "epoch": epoch, "metric": self.stopper.best, "model_cfg": self.model_cfg.to_dict(), "cfg": cfg.to_dict()}, self.out_dir / "best.pt")
-            row["improved"], row["best_auprc"] = bool(improved), self.stopper.best
-            self.history.append(row)
-            if prog is not None:
-                prog.epoch_done(row)
-            self.epoch0 = epoch + 1
-            pd.DataFrame(self.history).to_csv(self.out_dir / "epochs.csv", index=False)
-            self.save_checkpoint()
-            self.log(f"epoch {epoch}: loss {row['total']:.4f} | val AUPRC {val.get('auprc', float('nan')):.4f} AUROC {val.get('auroc', float('nan')):.4f} | {row['train_windows_per_s']:.0f} windows/s")
-            if stop:
-                stopped = True
-                break
+        try:
+            for epoch in range(self.epoch0, min(cfg.epochs, until_epoch or cfg.epochs)):
+                row = {"epoch": epoch, **self._train_epoch(epoch)}
+                val = self.validate()
+                row.update({"val_" + k: v for k, v in val.items()})
+                # Choose checkpoints using validation AUPRC, not training loss or test outcomes.
+                improved, stop = self.stopper.update(val.get("auprc", float("nan")), epoch)
+                if improved:
+                    state = self.model.state_dict() if self.ema is None else {**self.model.state_dict(), **self.ema.shadow}
+                    self.best_state = {k: v.detach().cpu().clone() for k, v in state.items()}
+                    torch.save({"model": self.best_state, "epoch": epoch, "metric": self.stopper.best, "model_cfg": self.model_cfg.to_dict(), "cfg": cfg.to_dict(),
+                                "preprocess": self.preprocess}, self.out_dir / "best.pt")
+                row["improved"], row["best_auprc"] = bool(improved), self.stopper.best
+                self.history.append(row)
+                if prog is not None:
+                    prog.epoch_done(row)
+                self.epoch0 = epoch + 1
+                pd.DataFrame(self.history).to_csv(self.out_dir / "epochs.csv", index=False)
+                self.save_checkpoint()
+                self.log(f"epoch {epoch}: loss {row['total']:.4f} | val AUPRC {val.get('auprc', float('nan')):.4f} AUROC {val.get('auroc', float('nan')):.4f} | "
+                         f"{row['train_windows_per_s']:.0f} windows/s")
+                if stop:
+                    stopped = True
+                    break
+        except KeyboardInterrupt:
+            # last.pt already holds the end of the last completed epoch; the unfinished epoch is simply repeated on resume.
+            paused = True
+            self.log(f"paused at epoch {self.epoch0}: {self.epoch0} completed epoch(s) are saved in last.pt; run the training cell again with RESUME = True to continue")
         if self.best_state is not None:
             self.model.load_state_dict(self.best_state)
         if prog is not None:
-            prog.finish({"best_epoch": self.stopper.best_epoch, "best_auprc": self.stopper.best, "stopped_early": stopped})
-        return {"history": pd.DataFrame(self.history), "best_epoch": self.stopper.best_epoch, "best_auprc": self.stopper.best, "stopped_early": stopped,
+            if paused:
+                prog.pause()
+            else:
+                prog.finish({"best_epoch": self.stopper.best_epoch, "best_auprc": self.stopper.best, "stopped_early": stopped})
+        return {"history": pd.DataFrame(self.history), "best_epoch": self.stopper.best_epoch, "best_auprc": self.stopper.best, "stopped_early": stopped, "paused": paused,
                 "seconds": round(time.perf_counter() - t_all, 1)}
 
 
@@ -431,7 +476,7 @@ def benchmark_step(model_cfg, batch_size, bf16=True, channels_last=True, device=
         x = torch.randn((batch_size, 7, 60, 200), device=dev)
         if channels_last:
             x = x.contiguous(memory_format=torch.channels_last)
-        ctx = torch.randn((batch_size, 25), device=dev)
+        ctx = torch.randn((batch_size, model_cfg.n_context), device=dev)
         bm = torch.ones((batch_size, 3, 60), dtype=torch.bool, device=dev)
         # Accumulate the calculation over the required samples or iterations.
         for i in range(warmup + iters):

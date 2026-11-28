@@ -29,6 +29,8 @@ TESTS = [
     "test_bshi_data",
     "test_bshi_aug",
     "test_bshi_store",
+    "test_bshi_final",
+    "test_context_correlation",
     "test_eda_metrics",
     "test_vitaldb_pipeline.NotebookStructureTests",
 ]

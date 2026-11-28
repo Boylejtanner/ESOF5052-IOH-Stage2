@@ -29,8 +29,80 @@ def load_cfg(root, **over):
     return T.TrainConfig.from_dict(train, **over)
 
 
-def model_cfg(cfg):
+def model_cfg(cfg, context_names=()):
+    """Network configuration of a run: the final network (arch v2) for protocol runs, the recorded trial network otherwise."""
+    if cfg.protocol:
+        return ModelConfig(variant=cfg.variant, gate=cfg.gate, dropout=cfg.dropout, arch="v2", context_names=tuple(context_names))
     return ModelConfig(variant=cfg.variant, gate=cfg.gate, dropout=cfg.dropout)
+
+
+def _column(store, key):
+    """One per-window array of a store, concatenated over its shards."""
+    return np.concatenate([s[key] for s in store.sc])
+
+
+def set_summary(parts):
+    """Windows, events, patients and hospital mix of a set given as [(store, positions)], plus its patient set."""
+    y = np.concatenate([_column(st, "y_event")[pos] for st, pos in parts]) > 0.5 if parts else np.zeros(0, bool)
+    code = np.concatenate([_column(st, "dataset_code")[pos] for st, pos in parts]) if parts else np.zeros(0)
+    pats = set().union(*(set(st.meta.patient_key.to_numpy()[pos]) for st, pos in parts)) if parts else set()
+    return {"windows": int(len(y)), "events": int(y.sum()), "prevalence_%": round(100 * float(y.mean()), 2) if len(y) else float("nan"), "patients": len(pats),
+            "vitaldb_windows": int((code == 1).sum()), "mover_windows": int((code != 1).sum())}, pats
+
+
+def prior_rates(store, pos):
+    """Training event rate and share of observed windows with AUT65 > 0: the starting biases of the two classification outputs."""
+    y, aut = _column(store, "y_event")[pos] > 0.5, _column(store, "aut65")[pos]
+    ok = (_column(store, "reg_ok")[pos] > 0) & np.isfinite(aut)
+    return {"event_rate": float(y.mean()), "aut_rate": float((aut[ok] > 0).mean()) if ok.any() else 0.5}
+
+
+def make_protocol_data(root, cfg, smoke=False, device="cuda", log=print):
+    """Data of a final-network run: the protocol's train / validation / evaluation positions in the compact store(s), the preprocessor with the final context, the run card and the
+    checks (patient disjointness, a context row for every window, small-sample warning). SMOKE uses the small sweep subset and never builds evaluation sets."""
+    from . import bshi_context as CX
+    root = Path(root)
+    if cfg.sampler != "natural":
+        raise ValueError("protocol runs use the natural sampler (the selected setting)")
+    if cfg.cohort == "core" and not D.ppg_free(cfg.variant):
+        raise ValueError(f"INPUT_RECIPE {cfg.variant!r} reads PPG, but WINDOWS = 'core' includes windows without PPG: use WINDOWS = 'full' for the PPG ablation")
+    if cfg.context not in ("v2", "legacy25"):
+        raise ValueError(f"CONTEXT must be 'v2' or 'legacy25', not {cfg.context!r}")
+    ctx = CX.ContextV2(root, cfg.protocol, device, cfg.history_dropout) if cfg.context == "v2" else None
+    stats = D.load_stats(root)
+    if ctx is not None and ctx.target is not None:
+        stats["target"] = ctx.target                                  # loss target scales from the protocol's own training windows
+    pre = D.Preprocessor(cfg.variant, stats, clamp=cfg.clamp, device=device, channels_last=cfg.channels_last, context=ctx)
+    paths = [root / SWEEP_REL] if smoke else ST.cohort_paths(root, cfg.cohort)
+    for p in paths:
+        if not (p / "MANIFEST.sha256").exists():
+            hint = "set BUILD_STORE = True to build it (about 5.5 GB)" if p.name == ST.CORE_EXTRA else "build it with bshi_store.build_experiment_store"
+            raise FileNotFoundError(f"store {p} not found: {hint}")
+    stores = {s: ST.Store(paths, s) for s in ("train", "validation", "test") if all((p / s).exists() for p in paths)}
+    sel = D.protocol_selection(stores, cfg.protocol)
+    if smoke:
+        sel["eval"] = {}
+    if not sel["train"] or not sel["val"]:
+        raise RuntimeError(f"protocol {cfg.protocol} has no training or validation windows in {[p.name for p in paths]}")
+    # The run card: what trains, what selects the epoch, what is evaluated once.
+    rows, pats = [], {}
+    for name, parts in [("train", sel["train"]), ("validation", sel["val"])] + list(sel["eval"].items()):
+        summary, pats[name] = set_summary(parts)
+        rows.append({"set": name, **summary})
+    card = pd.DataFrame(rows)
+    for name in ["validation"] + list(sel["eval"]):
+        if pats["train"] & pats[name]:
+            raise AssertionError(f"{len(pats['train'] & pats[name])} training patients also appear in {name}")
+    if ctx is not None:
+        ids = np.concatenate([st.meta.window_id.to_numpy()[pos] for st, pos in sel["train"] + sel["val"]])
+        if not bool(ctx.present(ids).all()):
+            raise AssertionError("some training or validation windows have no final-context row: rebuild it with python -m hemodynamics.bshi_context")
+    if not smoke and (card.patients[0] < 500 or card.events[0] < 2000):
+        log(f"warning: {card.patients[0]} training patients and {card.events[0]} positive windows; expect wide uncertainty for this protocol")
+    (tr, tr_pos), (va, va_pos) = sel["train"][0], sel["val"][0]
+    return {"pre": pre, "train_loader": D.store_train_loader(tr, cfg.batch_size, None, cfg.seed, "natural", indices=tr_pos), "val_loader": D.store_eval_loader(va, 512, va_pos),
+            "steps_per_epoch": math.ceil(len(tr_pos) / cfg.batch_size), "shift": None, "n_train": len(tr_pos), "n_val": len(va_pos), "selection": sel, "card": card,
+            "rates": prior_rates(tr, tr_pos), "context": ctx, "pre_target": stats["target"], "source": "sweep subset (smoke)" if smoke else " + ".join(p.name for p in paths)}
 
 
 def data_summary(root, cfg):
@@ -84,9 +156,19 @@ def make_data(root, cfg, smoke=False, epoch_windows=None, device="cuda", use_sto
 
 
 def build_trainer(root, cfg, out_dir, smoke=False, epoch_windows=None, device="cuda", log=print, progress=True, label="run", progress_kw=None, use_store=True):
-    """Trainer + data. ``progress`` attaches a live ``bshi_progress.Progress`` writing ``<out_dir>/live/progress.{json,jsonl,png,html}`` (see that module for how to watch it)."""
-    d = make_data(root, cfg, smoke, epoch_windows, device, use_store)
-    tr = T.Trainer(cfg, model_cfg(cfg), d["pre"], d["train_loader"], d["val_loader"], out_dir, device=device, steps_per_epoch=d["steps_per_epoch"], shift=d["shift"], log=log)
+    """Trainer + data. ``progress`` attaches a live ``bshi_progress.Progress`` writing ``<out_dir>/live/progress.{json,jsonl,png,html}`` (see that module for how to watch it).
+    A protocol run (``cfg.protocol``) uses the final network, the final context and prior-bias initialization, and records its preprocessing in every checkpoint."""
+    if cfg.protocol:
+        d = make_protocol_data(root, cfg, smoke, device, log)
+        names = d["context"].names if d["context"] is not None else ()
+    else:
+        d = make_data(root, cfg, smoke, epoch_windows, device, use_store)
+        names = ()
+    tr = T.Trainer(cfg, model_cfg(cfg, names), d["pre"], d["train_loader"], d["val_loader"], out_dir, device=device, steps_per_epoch=d["steps_per_epoch"], shift=d["shift"], log=log)
+    if cfg.protocol:
+        tr.model.init_output_bias(d["rates"]["event_rate"], d["rates"]["aut_rate"])
+        tr.preprocess = {"context": None if d["context"] is None else d["context"].stats, "target": d["pre_target"], "variant": cfg.variant, "clamp": cfg.clamp,
+                         "rates": d["rates"], "protocol": cfg.protocol, "cohort": cfg.cohort}
     tr.val_batches = math.ceil(d["n_val"] / 512)                      # for the validation percentage in the progress display
     if progress:
         from . import bshi_progress as P
@@ -231,6 +313,89 @@ def metrics_table(res):
                      "AUPRC": round(m["auprc"], 4), "Brier": round(m["brier"], 4), "calibration slope": round(m["cal_slope"], 3), "MAE delta MAP (mmHg)": round(m.get("mae_delta_mmhg", float("nan")), 2),
                      "MAE AUT65 (mmHg*min)": round(m.get("mae_aut65", float("nan")), 3)})
     return pd.DataFrame(rows)
+
+
+# evaluation of a final-network (protocol) run
+LEAD_BINS = ((0, 60), (60, 120), (120, 180), (180, 240))
+
+
+def _batches(parts, batch_size=512):
+    """One iterator over several (store, positions) parts, read ahead on a background thread."""
+    for st, pos in parts:
+        yield from D.prefetch(st.batches(batch_size, shuffle=False, indices=pos))
+
+
+def patient_keys(parts):
+    """Patient of every window of a set, indexed by window_id (for the patient-cluster bootstrap)."""
+    return pd.concat([st.meta.iloc[pos].set_index("window_id").patient_key for st, pos in parts])
+
+
+def summarize(df, threshold, patient_key=None, reps=200):
+    """Metrics of one set: discrimination, calibration and regression errors, the frozen alarm threshold, lead-time and gray-zone AUROC, patient-bootstrap intervals."""
+    from sklearn.metrics import roc_auc_score
+    m = T.metrics_from_predictions(df)
+    p, y = 1.0 / (1.0 + np.exp(-df.logit.to_numpy(np.float64))), df.y.to_numpy() > 0.5
+    alarm = p >= threshold
+    m.update(threshold=float(threshold), sensitivity=float(alarm[y].mean()) if y.any() else float("nan"), specificity=float((~alarm[~y]).mean()) if (~y).any() else float("nan"),
+             ppv=float(y[alarm].mean()) if alarm.any() else float("nan"), alarm_fraction=float(alarm.mean()))
+    # Lead time: events whose onset falls in the bin against every non-event window.
+    tte = df.tte.to_numpy()
+    for a, b in LEAD_BINS:
+        pos = y & (tte > a) & (tte <= b)
+        keep = pos | ~y
+        m[f"auroc_lead_{a}_{b}"] = float(roc_auc_score(pos[keep], p[keep])) if pos.any() and (~y).any() else float("nan")
+    g = df.gray.to_numpy() > 0.5
+    m["auroc_gray_zone"] = float(roc_auc_score(y[g], p[g])) if g.any() and y[g].any() and (~y[g]).any() else float("nan")
+    if patient_key is not None and reps:
+        m["ci"] = T.bootstrap_ci(df, patient_key.reindex(df.window_id).to_numpy(), reps=reps)
+    return m
+
+
+def protocol_table(results):
+    """One row per evaluated set with the reported metrics."""
+    rows = []
+    for name, m in results.items():
+        ci = m.get("ci", {})
+        row = {"set": name, "windows": m["n"], "events": m["events"], "AUROC": round(m["auroc"], 4),
+               "AUROC 95% CI": f"{ci['auroc'][0]:.3f}-{ci['auroc'][1]:.3f}" if "auroc" in ci else "-", "AUPRC": round(m["auprc"], 4),
+               "AUPRC 95% CI": f"{ci['auprc'][0]:.3f}-{ci['auprc'][1]:.3f}" if "auprc" in ci else "-", "Brier": round(m["brier"], 4),
+               "calibration slope": round(m["cal_slope"], 3), "calibration intercept": round(m["cal_intercept"], 3), "sensitivity at 90% specificity": round(m["sens_at_90spec"], 3),
+               "sensitivity (frozen threshold)": round(m["sensitivity"], 3), "specificity (frozen threshold)": round(m["specificity"], 3)}
+        row.update({f"AUROC lead {a}-{b} s": round(m[f"auroc_lead_{a}_{b}"], 4) for a, b in LEAD_BINS})
+        row.update({"AUROC gray zone": round(m["auroc_gray_zone"], 4), "MAE delta MAP (mmHg)": round(m.get("mae_delta_mmhg", float("nan")), 2),
+                    "RMSE delta MAP (mmHg)": round(m.get("rmse_delta_mmhg", float("nan")), 2), "MAE AUT65 (mmHg*min)": round(m.get("mae_aut65", float("nan")), 3),
+                    "RMSE AUT65 (mmHg*min)": round(m.get("rmse_aut65", float("nan")), 3)})
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def evaluate_protocol(trainer, data, cfg, run_dir, reps=200, allow_repeat=False, log=print):
+    """The single guarded evaluation of a protocol run. The alarm threshold is fixed at 90% specificity on the validation set; every evaluation set (they hold test windows) is then
+    scored once. Writes evaluation.csv / .json, threshold.json, predictions.parquet and test_used.json; a second pass needs ``allow_repeat=True``."""
+    run_dir = Path(run_dir)
+    guard = run_dir / "test_used.json"
+    if guard.exists() and not allow_repeat:
+        raise RuntimeError(f"{run_dir.name} was already evaluated on its test windows ({json.loads(guard.read_text(encoding='utf-8'))['time']}); "
+                           "set ALLOW_REPEAT_TEST = True only if a repeat is really needed")
+    sel, model, pre, dev = data["selection"], trainer.model, data["pre"], trainer.device
+    val = T.predict(model, pre, _batches(sel["val"]), cfg, dev)
+    p_val, y_val = 1.0 / (1.0 + np.exp(-val.logit.to_numpy(np.float64))), val.y.to_numpy() > 0.5
+    threshold = float(np.quantile(p_val[~y_val], 0.90))
+    (run_dir / "threshold.json").write_text(json.dumps({"threshold": threshold, "rule": "90% specificity on the validation set", "validation_windows": int(len(val))}), encoding="utf-8")
+    # The guard is written before the first test window is scored, so even an interrupted pass counts as used.
+    guard.write_text(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "sets": list(sel["eval"]), "threshold": threshold}), encoding="utf-8")
+    results, preds = {"validation": summarize(val, threshold, patient_keys(sel["val"]), reps)}, {"validation": val}
+    for name, parts in sel["eval"].items():
+        df = T.predict(model, pre, _batches(parts), cfg, dev)
+        results[name], preds[name] = summarize(df, threshold, patient_keys(parts), reps), df
+        log(f"{name}: {len(df):,} windows, AUROC {results[name]['auroc']:.4f}, AUPRC {results[name]['auprc']:.4f}")
+    table = protocol_table(results)
+    table.to_csv(run_dir / "evaluation.csv", index=False)
+    (run_dir / "evaluation.json").write_text(json.dumps(results, indent=1, default=float), encoding="utf-8")
+    pd.concat([d.assign(set=k) for k, d in preds.items()], ignore_index=True).to_parquet(run_dir / "predictions.parquet", index=False)
+    return table, results, preds
+
+
 def plot_history(history, path=None):
     # Collect the per-record values into a table for comparison.
     import matplotlib.pyplot as plt

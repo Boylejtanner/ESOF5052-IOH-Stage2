@@ -1,0 +1,16 @@
+stage,type,output_shape,parameters
+gate,SqiGate,"(3, 60)",499
+stem,Conv2d > GroupNorm > SiLU,"(32, 60, 100)",4768
+trunk.0,Block,"(32, 60, 100)",18560
+trunk.1,Block,"(32, 60, 100)",18560
+trunk.2,Block,"(64, 30, 50)",57728
+trunk.3,Block,"(64, 30, 50)",73984
+trunk.4,Block,"(128, 15, 25)",230144
+trunk.5,Block,"(128, 15, 25)",295424
+trunk.6,Block,"(256, 8, 13)",919040
+trunk.7,Block,"(256, 8, 13)",1180672
+ctx,Linear > LayerNorm > SiLU > Linear > LayerNorm > SiLU > Dropout > Linear > SiLU,"(64,)",17984
+fuse,Linear > SiLU > Dropout > Linear > SiLU,"(128,)",115072
+h_event,Linear > SiLU > Linear,"(1,)",8321
+h_delta,Linear > SiLU > Linear,"(1,)",8321
+h_aut,Linear > SiLU > Linear,"(2,)",8386

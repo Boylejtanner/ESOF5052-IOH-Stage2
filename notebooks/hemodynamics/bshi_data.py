@@ -37,21 +37,23 @@ def ppg_free(variant):
 
 
 class Preprocessor:
-    """Batch dict (cpu or gpu tensors from ``bshi.assemble`` / the compact store) -> model inputs and targets on ``device``."""
+    """Batch dict (cpu or gpu tensors from ``bshi.assemble`` / the compact store) -> model inputs and targets on ``device``. ``context``: a ``bshi_context.ContextV2`` for the final
+    context (looked up by window_id); None keeps the legacy 25-value context of the batch."""
 
-    def __init__(self, variant, stats, clamp=6.0, device="cuda", channels_last=True):
-        self.variant, self.clamp, self.device, self.channels_last = variant, float(clamp), torch.device(device), channels_last
-        cs = stats["context"]["ea_core" if ppg_free(variant) else "eap_full"]
-        _, cmask = input_masks(variant)
-        self.center = torch.tensor(cs["center"], dtype=torch.float32, device=self.device)
-        self.scale = torch.tensor(cs["scale"], dtype=torch.float32, device=self.device)
-        self.ctx_mask = cmask.to(self.device)
+    def __init__(self, variant, stats, clamp=6.0, device="cuda", channels_last=True, context=None):
+        self.variant, self.clamp, self.device, self.channels_last, self.context = variant, float(clamp), torch.device(device), channels_last, context
+        if context is None:
+            cs = stats["context"]["ea_core" if ppg_free(variant) else "eap_full"]
+            _, cmask = input_masks(variant)
+            self.center = torch.tensor(cs["center"], dtype=torch.float32, device=self.device)
+            self.scale = torch.tensor(cs["scale"], dtype=torch.float32, device=self.device)
+            self.ctx_mask = cmask.to(self.device)
         t = stats["target"]
         self.delta_scale = float(t["delta_map"]["scale"])
         self.aut_mean, self.aut_std = float(t["aut65"]["log1p_mean_given_positive"]), float(t["aut65"]["log1p_std_given_positive"])
 
-    def inputs(self, batch):
-        """Model inputs only: (x, context, beat_mask)."""
+    def inputs(self, batch, train=False):
+        """Model inputs only: (x, context, beat_mask). ``train`` enables the context's history dropout."""
         d = self.device
         if "x" in batch:
             x = batch["x"].to(d, non_blocking=True).float()
@@ -64,7 +66,10 @@ class Preprocessor:
         if ppg_free(self.variant):                                        # what apply_variant does for PPG-free recipes (the PPG planes and bands are masked inside the model)
             bm = bm.clone()
             bm[:, 2] = False
-        ctx = ((batch["context"].to(d, non_blocking=True).float() - self.center) / self.scale).clamp(-self.clamp, self.clamp) * self.ctx_mask
+        if self.context is not None:
+            ctx = self.context(batch["window_id"], train)
+        else:
+            ctx = ((batch["context"].to(d, non_blocking=True).float() - self.center) / self.scale).clamp(-self.clamp, self.clamp) * self.ctx_mask
         return {"x": x, "context": ctx, "beat_mask": bm}
 
     def targets(self, batch):
@@ -84,8 +89,8 @@ class Preprocessor:
         out["w"] = batch["sampling_weight"].to(d).float() if "sampling_weight" in batch else None
         return out
 
-    def __call__(self, batch):
-        return {**self.inputs(batch), **self.targets(batch)}
+    def __call__(self, batch, train=False):
+        return {**self.inputs(batch, train), **self.targets(batch)}
 
 
 # flags, sampling, frames
@@ -148,6 +153,37 @@ def prior_shift_by_dataset(train_natural, event_share):
         p = float(g.y_event.mean())
         out[ds] = float(np.log(p / (1 - p)) - np.log(event_share / (1 - event_share)))
     return out
+
+
+# Training protocols of the final network, all on the pooled patient split: (split, dataset) of the training and validation sets and of every evaluation set ('all' = the
+# windows of all three splits held in the store). The target hospital of a transfer protocol never trains, never validates and never fits a statistic.
+TRAIN_PROTOCOLS = {
+    "pooled": {"train": ("train", None), "val": ("validation", None),
+               "eval": {"pooled_test": ("test", None), "vitaldb_test": ("test", "vitaldb"), "mover_test": ("test", "mover")}},
+    "vitaldb_to_mover": {"train": ("train", "vitaldb"), "val": ("validation", "vitaldb"), "eval": {"mover_all": ("all", "mover"), "mover_test": ("test", "mover")}},
+    "mover_to_vitaldb": {"train": ("train", "mover"), "val": ("validation", "mover"), "eval": {"vitaldb_all": ("all", "vitaldb"), "vitaldb_test": ("test", "vitaldb")}},
+}
+
+
+def protocol_selection(stores, protocol):
+    """Store positions of a protocol's sets: {'train': [(store, positions)], 'val': [...], 'eval': {name: [...]}}. ``stores``: {split: bshi_store.Store}; dataset_code 1 = VitalDB."""
+    if protocol not in TRAIN_PROTOCOLS:
+        raise ValueError(f"PROTOCOL must be one of {sorted(TRAIN_PROTOCOLS)}, not {protocol!r}")
+
+    def pick(split, ds):
+        """[(store, positions)] of one split ('all' = every split) and hospital (None = both)."""
+        out = []
+        for s in (("train", "validation", "test") if split == "all" else (split,)):
+            st = stores.get(s)
+            if st is None:
+                continue
+            code = np.concatenate([c["dataset_code"] for c in st.sc])
+            pos = np.arange(len(st)) if ds is None else np.flatnonzero((code == 1) == (ds == "vitaldb"))
+            if len(pos):
+                out.append((st, pos))
+        return out
+    spec = TRAIN_PROTOCOLS[protocol]
+    return {"train": pick(*spec["train"]), "val": pick(*spec["val"]), "eval": {k: pick(*v) for k, v in spec["eval"].items()}}
 
 
 def frames_for(idx, train_on="pooled"):
@@ -276,16 +312,16 @@ def prefetch(it, depth=6):
             pass
 
 
-def store_train_loader(store, batch_size, epoch_windows=None, seed=0, sampler="natural", mover_share=0.15, event_share=0.30):
-    """Callable ``epoch -> iterator`` of CPU batches. ``natural``: every epoch a new shuffle of (a random ``epoch_windows`` of) the windows; ``stratified``: ``epoch_windows`` windows drawn
-    with the recommended composition (WITH replacement, a new draw per epoch)."""
+def store_train_loader(store, batch_size, epoch_windows=None, seed=0, sampler="natural", mover_share=0.15, event_share=0.30, indices=None):
+    """Callable ``epoch -> iterator`` of CPU batches. ``natural``: every epoch a new shuffle of (a random ``epoch_windows`` of) the windows, restricted to ``indices`` when given;
+    ``stratified``: ``epoch_windows`` windows drawn with the recommended composition (WITH replacement, a new draw per epoch)."""
     fr = store_frame(store) if sampler == "stratified" else None
 
     def loader(epoch):
         if sampler == "stratified":
             pos = resample_positions(fr.dataset.to_numpy(), fr.y_event.to_numpy(), epoch_windows or len(fr), mover_share, event_share, seed * 1000 + epoch)
             return prefetch(store.batches(batch_size, shuffle=False, indices=pos))
-        return prefetch(store.batches(batch_size, shuffle=True, seed=seed * 1000 + epoch, limit=epoch_windows))
+        return prefetch(store.batches(batch_size, shuffle=True, seed=seed * 1000 + epoch, indices=indices, limit=epoch_windows))
     return loader
 
 

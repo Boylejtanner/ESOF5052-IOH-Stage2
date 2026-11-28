@@ -16,10 +16,14 @@ def rows(relative_path):
 def main():
     # Load the recorded settings or metadata for this processing step.
     selection = json.loads((ROOT / "configs" / "selected_features.json").read_text(encoding="utf-8"))
-    print("STAGE 2: SELECTED PHYSIOLOGICAL CONTEXT")
+    print("FINAL CONTEXT INPUTS")
     print(selection["integration_status"])
-    for name in selection["engineered"]:
-        print(f"  {name}")
+    print(f"  {len(selection['context_values'])} values: " + ", ".join(selection["context_values"]))
+    print(f"  {len(selection['availability_flags'])} availability flags: " + ", ".join(selection["availability_flags"]))
+    print("\nPRUNING CHECK (all 13 values against each candidate set)")
+    for row in rows("results/bshi_input_eda/table_context_pruning_check.csv"):
+        if row["metric"] == "auroc":
+            print(f"  drop {row['dropped']:34} {row['setting']:29} delta AUROC {float(row['delta']):+.4f}")
 
     print("\nGRADIENT-BOOSTING VALIDATION COMPARISON")
     print(f"{'Inputs':42} {'Setting':31} {'AUROC':>8} {'AUPRC':>8}")
@@ -31,9 +35,14 @@ def main():
         print(f"{row['recipe']:42} {row['setting']:31} {float(row['auroc']):8.4f} {float(row['auprc']):8.4f}")
 
     print("\nRECORDED SIX-EPOCH BSHI INPUT TRIALS")
-    print("Implemented seven-plane image and 25-value context; not the selected new context.")
+    print("Trial network with the 25-value context; the final network uses the 15-input context.")
     for row in rows("results/train/trials_20261009_111433.csv"):
         print(f"{row['name']:30} AUROC={float(row['val_auroc']):.4f} AUPRC={float(row['val_auprc']):.4f}")
+
+    print("\nFINAL NETWORK (synthetic training-step benchmark, batch 128, bfloat16)")
+    bench = json.loads((ROOT / "results" / "final_network" / "benchmark.json").read_text(encoding="utf-8"))
+    for name, b in bench.items():
+        print(f"  {name:10} {b['parameters']:>10,} parameters  {b['windows_per_s']:>8,.0f} windows/s  {b['peak_vram_gb']:.2f} GB")
 
     # Store the settings and results as JSON for later inspection.
     print("\nSELECTED OPTIMIZER")

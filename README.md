@@ -16,9 +16,9 @@ This project predicts low blood pressure during surgery using ECG, arterial pres
 
 Cohort selection, signal processing, labels, BSHI construction, EDA, feature selection, optimizer comparisons, and short neural input-recipe experiments are implemented. Spark processing and replay utilities are also included.
 
-The recorded neural experiments use the existing seven-plane image and 25-value context. **The newly selected eight-parameter context has not yet been integrated into or trained with BSHI.** Its next-stage specification is in [selected_features.json](configs/selected_features.json).
+The final network is built and ready to train. It reads the beat image restricted to ECG and ART (recipe `ea_ind`) and a 15-input context: 13 physiological values and 2 availability flags, chosen by a correlation and non-inferiority analysis ([selected_features.json](configs/selected_features.json)). [train_bshi.ipynb](notebooks/train_bshi.ipynb) trains it under three protocols (pooled, VitalDB to MOVER, MOVER to VitalDB) with live progress, pause and resume, one guarded test evaluation, and a saved model bundle. The recorded short neural experiments used the earlier 25-value context.
 
-The selected additions describe ECG beat-interval variability and ART pressure slope, pulse decay, short/long variability, pulse-pressure variation, and recent pressure drift. The planned input contains five MAP values, eight selected measurements, and eight availability flags. AdamW with learning rate 0.0011, beta2 0.95, batch size 128, and cosine decay is the selected optimizer configuration.
+The context holds five MAP values and eight ECG/ART measurements: beat-interval variability, pressure slope, pulse decay, short and long pressure variability, pulse-pressure variation, and pressure drift. AdamW with learning rate 0.0011, beta2 0.95, batch size 128, and cosine decay is the selected optimizer configuration.
 
 ## Files
 
@@ -48,5 +48,16 @@ The result viewer needs no clinical data. To run the synthetic checks:
 ```
 
 For the data-processing notebooks, obtain the datasets under their access terms and follow [REPRODUCING.md](docs/REPRODUCING.md). Raw data, patient identifiers, weights, logs, and notebook outputs are excluded from Git. Read [DATA_ACCESS.md](docs/DATA_ACCESS.md) for the expected local files.
+
+## Train the model
+
+With the local data in place, build the final context once (about a minute):
+
+```powershell
+$env:PYTHONPATH = "$PWD\notebooks"
+.\.venv\Scripts\python.exe -m hemodynamics.bshi_context --root "$PWD"
+```
+
+Then open [train_bshi.ipynb](notebooks/train_bshi.ipynb), edit only its Settings cell, and run the cells in order. Set `BUILD_STORE = True` on the first run to add the ECG+ART windows that have no PPG (about 5.6 GB). Interrupt pauses training; running the training cell again continues from the last finished epoch. After training, `RUN_TEST = True` runs the single evaluation on the test windows. Each run is saved in `models/<run>/`, including `bundle.pt`, which [bshi_infer.py](notebooks/hemodynamics/bshi_infer.py) loads to score new windows.
 
 Upload [report/main.tex](report/main.tex) as `main.tex` to compile the report in Overleaf. All figures and bibliography entries are embedded; no external images are needed. This is retrospective research software, not a clinical decision-support device.
